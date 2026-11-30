@@ -588,3 +588,91 @@ describe("per-run storage ownership", () => {
     expect(newRow.hash).toContain("2026-01-30_hapoalim_123");
   });
 });
+
+describe("account balance forwarding", () => {
+  it("forwards numeric account balances even when there are zero transactions", async () => {
+    const storage = mock<TransactionStorage>();
+    storage.saveTransactions.mockImplementation(async (txns) =>
+      createSaveStats("test", undefined, txns),
+    );
+    const report = createRunReport();
+
+    await saveResults(
+      [
+        {
+          companyId: CompanyTypes.mizrahi,
+          scrapedAt: "2026-11-30T10:00:00.000Z",
+          result: {
+            success: true,
+            accounts: [
+              { accountNumber: "572-332818", balance: 62251, txns: [] },
+              {
+                accountNumber: "572-usd",
+                balance: 100.5,
+                currency: "$",
+                txns: [],
+              },
+              { accountNumber: "572-nan", balance: Number.NaN, txns: [] },
+              { accountNumber: "572-none", txns: [] },
+            ],
+          },
+        },
+        {
+          companyId: CompanyTypes.hapoalim,
+          scrapedAt: "2026-11-30T10:00:00.000Z",
+          result: {
+            success: false,
+            errorMessage: "timeout",
+            accounts: [{ accountNumber: "999", balance: 500, txns: [] }],
+          },
+        },
+      ],
+      report,
+      [storage],
+    );
+
+    expect(storage.saveTransactions).toHaveBeenCalledTimes(1);
+    expect(storage.saveTransactions.mock.calls[0][0]).toEqual([]);
+    expect(storage.saveTransactions.mock.calls[0][2]).toMatchObject({
+      accountBalances: [
+        {
+          scrapedAt: "2026-11-30T10:00:00.000Z",
+          companyId: CompanyTypes.mizrahi,
+          account: "572-332818",
+          balance: 62251,
+          currency: "ILS",
+        },
+        {
+          scrapedAt: "2026-11-30T10:00:00.000Z",
+          companyId: CompanyTypes.mizrahi,
+          account: "572-usd",
+          balance: 100.5,
+          currency: "USD",
+        },
+      ],
+    });
+  });
+
+  it("still skips saving when both transactions and numeric balances are empty", async () => {
+    const storage = mock<TransactionStorage>();
+    const report = createRunReport();
+
+    await saveResults(
+      [
+        {
+          companyId: CompanyTypes.mizrahi,
+          scrapedAt: "2026-11-30T10:00:00.000Z",
+          result: {
+            success: true,
+            accounts: [{ accountNumber: "572-332818", txns: [] }],
+          },
+        },
+      ],
+      report,
+      [storage],
+    );
+
+    expect(storage.saveTransactions).not.toHaveBeenCalled();
+    expect(report.notices).toContain("No transactions found, skipping save");
+  });
+});

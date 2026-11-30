@@ -7,6 +7,7 @@ import { mock, mockClear } from "jest-mock-extended";
 import { config, transactionRow } from "../../utils/tests.js";
 import type { MoneymanConfig } from "../../config.js";
 import { getSkippedCount } from "../saveStats.js";
+import { sendError } from "../notifier.js";
 
 jest.mock("../../config.js", () => ({ systemName: "moneyman" }));
 
@@ -199,6 +200,136 @@ describe("GoogleSheetsStorage", () => {
       ).rejects.toThrow(errorMessage);
 
       expect(mockSheet.getCellsInRange).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("balance snapshots", () => {
+    const sampleBalance = {
+      scrapedAt: "2026-11-30T10:00:00.000Z",
+      companyId: "mizrahi",
+      account: "572-332818",
+      balance: 62251,
+      currency: "ILS",
+    };
+
+    function setSheetsByTitle(
+      sheets: Record<string, GoogleSpreadsheetWorksheet>,
+    ) {
+      Object.defineProperty(mockDoc, "sheetsByTitle", {
+        value: sheets,
+        configurable: true,
+        writable: true,
+      });
+    }
+
+    afterEach(() => {
+      setSheetsByTitle({ _moneyman: mockSheet });
+    });
+
+    it("appends balance rows to existing _balances sheet even when txns is empty", async () => {
+      const mockBalancesSheet = mock<GoogleSpreadsheetWorksheet>();
+      mockBalancesSheet.addRows.mockResolvedValue([]);
+      setSheetsByTitle({
+        _moneyman: mockSheet,
+        _balances: mockBalancesSheet,
+      });
+
+      const stats = await storage.saveTransactions([], async () => {}, {
+        accountBalances: [sampleBalance],
+      });
+
+      expect(mockDoc.addSheet).not.toHaveBeenCalled();
+      expect(mockSheet.loadHeaderRow).not.toHaveBeenCalled();
+      expect(mockSheet.getCellsInRange).not.toHaveBeenCalled();
+      expect(mockSheet.addRows).not.toHaveBeenCalled();
+      expect(mockBalancesSheet.addRows).toHaveBeenCalledWith([
+        {
+          scraped_at: "2026-11-30T10:00:00.000Z",
+          account: "572-332818",
+          company_id: "mizrahi",
+          balance: 62251,
+          currency: "ILS",
+        },
+      ]);
+      expect(stats).toMatchObject({
+        total: 0,
+        added: 0,
+        existing: 0,
+        pending: 0,
+        otherSkipped: 0,
+      });
+    });
+
+    it("creates _balances sheet with headers when missing and appends the balance row", async () => {
+      const mockCreatedSheet = mock<GoogleSpreadsheetWorksheet>();
+      mockCreatedSheet.addRows.mockResolvedValue([]);
+      setSheetsByTitle({ _moneyman: mockSheet });
+      mockDoc.addSheet.mockResolvedValue(mockCreatedSheet);
+
+      await storage.saveTransactions([], async () => {}, {
+        accountBalances: [sampleBalance],
+      });
+
+      expect(mockDoc.addSheet).toHaveBeenCalledWith({
+        title: "_balances",
+        headerValues: [
+          "scraped_at",
+          "account",
+          "company_id",
+          "balance",
+          "currency",
+        ],
+      });
+      expect(mockCreatedSheet.addRows).toHaveBeenCalledWith([
+        {
+          scraped_at: "2026-11-30T10:00:00.000Z",
+          account: "572-332818",
+          company_id: "mizrahi",
+          balance: 62251,
+          currency: "ILS",
+        },
+      ]);
+    });
+
+    it("leaves transaction-only behavior unchanged when accountBalances is empty or omitted", async () => {
+      setSheetsByTitle({ _moneyman: mockSheet });
+      const tx = transactionRow({ hash: "tx-1", uniqueId: "uid-1" });
+
+      await storage.saveTransactions([tx], async () => {});
+      await storage.saveTransactions(
+        [transactionRow({ hash: "tx-2", uniqueId: "uid-2" })],
+        async () => {},
+        { accountBalances: [] },
+      );
+
+      expect(mockDoc.addSheet).not.toHaveBeenCalled();
+      expect(mockSheet.addRows).toHaveBeenCalledTimes(2);
+    });
+
+    it("reports balance-write errors without corrupting transaction stats", async () => {
+      const mockBalancesSheet = mock<GoogleSpreadsheetWorksheet>();
+      mockBalancesSheet.addRows.mockRejectedValue(new Error("Quota exceeded"));
+      setSheetsByTitle({
+        _moneyman: mockSheet,
+        _balances: mockBalancesSheet,
+      });
+      const tx = transactionRow({ hash: "tx-1", uniqueId: "uid-1" });
+
+      const stats = await storage.saveTransactions([tx], async () => {}, {
+        accountBalances: [sampleBalance],
+      });
+
+      expect(stats).toMatchObject({
+        total: 1,
+        added: 1,
+        existing: 0,
+        pending: 0,
+        otherSkipped: 0,
+      });
+      expect(sendError).toHaveBeenCalledWith(
+        expect.any(Error),
+        "GoogleSheetsStorage::saveAccountBalances",
+      );
     });
   });
 

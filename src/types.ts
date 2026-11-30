@@ -44,8 +44,17 @@ export interface AccountStatus {
   txnCount?: number;
 }
 
+export interface AccountBalanceSnapshot {
+  scrapedAt: string;
+  companyId: string;
+  account: string;
+  balance: number;
+  currency: string;
+}
+
 export interface SaveContext {
   accountResults?: AccountStatus[];
+  accountBalances?: AccountBalanceSnapshot[];
 }
 
 export interface TransactionStorage {
