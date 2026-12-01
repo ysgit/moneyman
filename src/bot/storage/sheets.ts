@@ -18,7 +18,8 @@ import { tableRow } from "../transactionTableRow.js";
 import type { MoneymanConfig } from "../../config.js";
 
 const logger = createLogger("GoogleSheetsStorage");
-const BALANCES_WORKSHEET_NAME = "_balances";
+const DEFAULT_WORKSHEET_NAME = "_moneyman";
+const DEFAULT_BALANCES_WORKSHEET_NAME = "_balances";
 const BALANCES_HEADERS = [
   "scraped_at",
   "account",
@@ -30,10 +31,14 @@ const BALANCES_HEADERS = [
 export class GoogleSheetsStorage implements TransactionStorage {
   readonly supportsAccountBalances = true;
   private worksheetName: string;
+  private balancesWorksheetName: string;
 
   constructor(private config: MoneymanConfig) {
     this.worksheetName =
-      this.config.storage.googleSheets?.worksheetName || "_moneyman";
+      this.config.storage.googleSheets?.worksheetName || DEFAULT_WORKSHEET_NAME;
+    this.balancesWorksheetName =
+      this.config.storage.googleSheets?.balancesWorksheetName ||
+      DEFAULT_BALANCES_WORKSHEET_NAME;
   }
   canSave() {
     return Boolean(this.config.storage.googleSheets);
@@ -162,11 +167,13 @@ export class GoogleSheetsStorage implements TransactionStorage {
     onProgress: (status: string) => Promise<void>,
   ) {
     try {
-      await onProgress(`Saving ${accountBalances.length} account balances`);
-      let balancesSheet = doc.sheetsByTitle[BALANCES_WORKSHEET_NAME];
+      await onProgress(
+        `Saving ${accountBalances.length} account balances to ${this.balancesWorksheetName}`,
+      );
+      let balancesSheet = doc.sheetsByTitle[this.balancesWorksheetName];
       if (!balancesSheet) {
         balancesSheet = await doc.addSheet({
-          title: BALANCES_WORKSHEET_NAME,
+          title: this.balancesWorksheetName,
           headerValues: BALANCES_HEADERS,
         });
       }

@@ -31,6 +31,12 @@ storage: {
      * @default "_moneyman"
      */
     worksheetName: string;
+    /**
+     * The name of the sheet you want to append account balance snapshots to
+     * (created automatically with headers if it does not exist)
+     * @default "_balances"
+     */
+    balancesWorksheetName?: string;
   };
 };
 ```

@@ -4,6 +4,7 @@ import { subDays } from "date-fns";
 import type { Telegraf } from "telegraf";
 import {
   BooleanEnvVarSchema,
+  GoogleSheetsSchema,
   MoneymanConfigSchema,
   NotificationOptionsSchema,
   ScrapingOptionsSchema,
@@ -797,6 +798,37 @@ describe("config", () => {
       };
 
       expect(() => MoneymanConfigSchema.parse(configWithTrue)).toThrow();
+    });
+  });
+
+  describe("GoogleSheetsSchema", () => {
+    const baseGoogleSheets = {
+      serviceAccountPrivateKey: "test-key",
+      serviceAccountEmail: "bot@example.com",
+      sheetId: "sheet-123",
+      worksheetName: "_moneyman",
+    };
+
+    it("defaults balancesWorksheetName to _balances when omitted", () => {
+      const parsed = GoogleSheetsSchema.parse(baseGoogleSheets);
+      expect(parsed.balancesWorksheetName).toBe("_balances");
+    });
+
+    it("preserves a custom balancesWorksheetName", () => {
+      const parsed = GoogleSheetsSchema.parse({
+        ...baseGoogleSheets,
+        balancesWorksheetName: "custom_balances",
+      });
+      expect(parsed.balancesWorksheetName).toBe("custom_balances");
+    });
+
+    it("rejects an empty balancesWorksheetName", () => {
+      expect(
+        GoogleSheetsSchema.safeParse({
+          ...baseGoogleSheets,
+          balancesWorksheetName: "",
+        }).success,
+      ).toBe(false);
     });
   });
 });

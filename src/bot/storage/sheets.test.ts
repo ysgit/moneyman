@@ -49,6 +49,7 @@ describe("GoogleSheetsStorage", () => {
       serviceAccountEmail: "test@example.com",
       sheetId: "test-sheet-id",
       worksheetName: "_moneyman",
+      balancesWorksheetName: "_balances",
     };
 
     storage = new GoogleSheetsStorage(mockConfig);
@@ -285,6 +286,43 @@ describe("GoogleSheetsStorage", () => {
         ],
       });
       expect(mockCreatedSheet.addRows).toHaveBeenCalledWith([
+        {
+          scraped_at: "2026-11-30T10:00:00.000Z",
+          account: "572-332818",
+          company_id: "mizrahi",
+          balance: 62251,
+          currency: "ILS",
+        },
+      ]);
+    });
+
+    it("uses configured balancesWorksheetName when provided", async () => {
+      const mockCustomSheet = mock<GoogleSpreadsheetWorksheet>();
+      mockCustomSheet.addRows.mockResolvedValue([]);
+      setSheetsByTitle({ _moneyman: mockSheet });
+      mockDoc.addSheet.mockResolvedValue(mockCustomSheet);
+
+      mockConfig.storage.googleSheets = {
+        ...mockConfig.storage.googleSheets!,
+        balancesWorksheetName: "account_balances",
+      };
+      const customStorage = new GoogleSheetsStorage(mockConfig);
+
+      await customStorage.saveTransactions([], async () => {}, {
+        accountBalances: [sampleBalance],
+      });
+
+      expect(mockDoc.addSheet).toHaveBeenCalledWith({
+        title: "account_balances",
+        headerValues: [
+          "scraped_at",
+          "account",
+          "company_id",
+          "balance",
+          "currency",
+        ],
+      });
+      expect(mockCustomSheet.addRows).toHaveBeenCalledWith([
         {
           scraped_at: "2026-11-30T10:00:00.000Z",
           account: "572-332818",
