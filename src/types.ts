@@ -44,8 +44,17 @@ export interface AccountStatus {
   txnCount?: number;
 }
 
+export interface AccountBalanceSnapshot {
+  scrapedAt: string;
+  companyId: string;
+  account: string;
+  balance: number;
+  currency: string;
+}
+
 export interface SaveContext {
   accountResults?: AccountStatus[];
+  accountBalances?: AccountBalanceSnapshot[];
 }
 
 export interface TransactionStorage {
@@ -54,6 +63,11 @@ export interface TransactionStorage {
    * Dual-output providers may still exclude pending from their structured output.
    */
   readonly supportsPendingTransactions?: boolean;
+  /**
+   * Receive `saveTransactions([], ...)` calls on quiet days when transactions
+   * are empty but `context.accountBalances` is non-empty. Defaults to false.
+   */
+  readonly supportsAccountBalances?: boolean;
   canSave(): boolean;
   /** Called with completed transactions unless supportsPendingTransactions is true. */
   saveTransactions(

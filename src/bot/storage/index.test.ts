@@ -588,3 +588,134 @@ describe("per-run storage ownership", () => {
     expect(newRow.hash).toContain("2026-01-30_hapoalim_123");
   });
 });
+
+describe("account balance forwarding", () => {
+  it("forwards numeric account balances on quiet days only to storages with supportsAccountBalances", async () => {
+    const balanceStorage = mock<TransactionStorage>({
+      supportsAccountBalances: true,
+    });
+    balanceStorage.saveTransactions.mockImplementation(async (txns) =>
+      createSaveStats("GoogleSheetsStorage", "_moneyman", txns),
+    );
+    const nonBalanceStorage = mock<TransactionStorage>();
+    const optOutStorage = mock<TransactionStorage>({
+      supportsAccountBalances: false,
+    });
+    const report = createRunReport();
+
+    await saveResults(
+      [
+        {
+          companyId: CompanyTypes.mizrahi,
+          scrapedAt: "2026-11-30T10:00:00.000Z",
+          result: {
+            success: true,
+            accounts: [
+              { accountNumber: "572-332818", balance: 62251, txns: [] },
+              {
+                accountNumber: "572-usd",
+                balance: 100.5,
+                currency: "$",
+                txns: [],
+              },
+              { accountNumber: "572-nan", balance: Number.NaN, txns: [] },
+              { accountNumber: "572-none", txns: [] },
+            ],
+          },
+        },
+        {
+          companyId: CompanyTypes.hapoalim,
+          scrapedAt: "2026-11-30T10:00:00.000Z",
+          result: {
+            success: false,
+            errorMessage: "timeout",
+            accounts: [{ accountNumber: "999", balance: 500, txns: [] }],
+          },
+        },
+      ],
+      report,
+      [balanceStorage, nonBalanceStorage, optOutStorage],
+    );
+
+    expect(balanceStorage.saveTransactions).toHaveBeenCalledTimes(1);
+    expect(balanceStorage.saveTransactions.mock.calls[0][0]).toEqual([]);
+    expect(balanceStorage.saveTransactions.mock.calls[0][2]).toMatchObject({
+      accountBalances: [
+        {
+          scrapedAt: "2026-11-30T10:00:00.000Z",
+          companyId: CompanyTypes.mizrahi,
+          account: "572-332818",
+          balance: 62251,
+          currency: "ILS",
+        },
+        {
+          scrapedAt: "2026-11-30T10:00:00.000Z",
+          companyId: CompanyTypes.mizrahi,
+          account: "572-usd",
+          balance: 100.5,
+          currency: "USD",
+        },
+      ],
+    });
+    expect(nonBalanceStorage.saveTransactions).not.toHaveBeenCalled();
+    expect(optOutStorage.saveTransactions).not.toHaveBeenCalled();
+    expect(report.timings).toHaveLength(1);
+  });
+
+  it("skips saving on quiet days when no storage supports account balances", async () => {
+    jest.mocked(fs.appendFile).mockClear();
+    const cfg = config();
+    cfg.storage.localJson = { enabled: true, path: "/tmp/moneyman-test" };
+    const jsonStorage = new LocalJsonStorage(cfg);
+    const jsonSaveSpy = jest.spyOn(jsonStorage, "saveTransactions");
+    const mockStorage = mock<TransactionStorage>();
+    const report = createRunReport();
+
+    await saveResults(
+      [
+        {
+          companyId: CompanyTypes.mizrahi,
+          scrapedAt: "2026-11-30T10:00:00.000Z",
+          result: {
+            success: true,
+            accounts: [
+              { accountNumber: "572-332818", balance: 62251, txns: [] },
+            ],
+          },
+        },
+      ],
+      report,
+      [jsonStorage, mockStorage],
+    );
+
+    expect(jsonSaveSpy).not.toHaveBeenCalled();
+    expect(fs.appendFile).not.toHaveBeenCalled();
+    expect(mockStorage.saveTransactions).not.toHaveBeenCalled();
+    expect(report.notices).toContain("No transactions found, skipping save");
+  });
+
+  it("still skips saving when both transactions and numeric balances are empty", async () => {
+    const storage = mock<TransactionStorage>({
+      supportsAccountBalances: true,
+    });
+    const report = createRunReport();
+
+    await saveResults(
+      [
+        {
+          companyId: CompanyTypes.mizrahi,
+          scrapedAt: "2026-11-30T10:00:00.000Z",
+          result: {
+            success: true,
+            accounts: [{ accountNumber: "572-332818", txns: [] }],
+          },
+        },
+      ],
+      report,
+      [storage],
+    );
+
+    expect(storage.saveTransactions).not.toHaveBeenCalled();
+    expect(report.notices).toContain("No transactions found, skipping save");
+  });
+});

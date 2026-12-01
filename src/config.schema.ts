@@ -19,6 +19,10 @@ export const GoogleSheetsSchema = z.object({
   }),
   sheetId: z.string().min(1, { error: "Google Sheet ID is required" }),
   worksheetName: z.string().min(1, { error: "Worksheet name is required" }),
+  balancesWorksheetName: z
+    .string()
+    .min(1, { error: "Balances worksheet name cannot be empty" })
+    .default("_balances"),
 });
 
 export const YnabSchema = z.object({

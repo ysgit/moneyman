@@ -1,5 +1,6 @@
 import { parallel } from "async";
 import {
+  AccountBalanceSnapshot,
   AccountScrapeResult,
   TransactionRow,
   TransactionStorage,
@@ -27,6 +28,7 @@ import { YNABStorage } from "./ynab.js";
 import { SqlStorage } from "./sql.js";
 import { MoneymanDashStorage } from "./moneyman.js";
 import { formatUnknownError } from "../../utils/utils.js";
+import { normalizeCurrency } from "../../utils/currency.js";
 import type { MoneymanConfig } from "../../config.js";
 
 const baseLogger = createLogger("storage");
@@ -58,7 +60,11 @@ export async function saveResults(
   }
 
   const txns = resultsToTransactions(results);
-  if (txns.length === 0) {
+  const accountBalances = resultsToAccountBalances(results);
+  const hasBalanceConsumer =
+    accountBalances.length > 0 &&
+    storages.some((s) => s.supportsAccountBalances === true);
+  if (txns.length === 0 && !hasBalanceConsumer) {
     baseLogger("No transactions found, skipping save");
     report.notices.push("No transactions found, skipping save");
     return;
@@ -76,6 +82,7 @@ export async function saveResults(
       txnCount:
         r.result.accounts?.reduce((sum, a) => sum + a.txns.length, 0) ?? 0,
     })),
+    accountBalances,
   };
 
   await parallel(
@@ -85,6 +92,12 @@ export async function saveResults(
       const skippedPending = txns.length - storageTxns.length;
       const { name } = storage.constructor;
       const logger = baseLogger.extend(name);
+      if (txns.length === 0 && storage.supportsAccountBalances !== true) {
+        logger(
+          "No transactions found and storage does not support account balances, skipping save",
+        );
+        return;
+      }
       const steps: Array<Step> = [];
       report.timings ??= [];
       const timings = report.timings;
@@ -191,4 +204,30 @@ function resultsToTransactions(
   }
 
   return txns;
+}
+
+function resultsToAccountBalances(
+  results: Array<AccountScrapeResult>,
+): Array<AccountBalanceSnapshot> {
+  const balances: Array<AccountBalanceSnapshot> = [];
+
+  for (const { result, companyId, scrapedAt } of results) {
+    if (!result.success) continue;
+    for (const account of result.accounts ?? []) {
+      if (
+        typeof account.balance === "number" &&
+        Number.isFinite(account.balance)
+      ) {
+        balances.push({
+          scrapedAt,
+          companyId,
+          account: account.accountNumber,
+          balance: account.balance,
+          currency: normalizeCurrency(account.currency) ?? "ILS",
+        });
+      }
+    }
+  }
+
+  return balances;
 }
