@@ -61,7 +61,10 @@ export async function saveResults(
 
   const txns = resultsToTransactions(results);
   const accountBalances = resultsToAccountBalances(results);
-  if (txns.length === 0 && accountBalances.length === 0) {
+  const hasBalanceConsumer =
+    accountBalances.length > 0 &&
+    storages.some((s) => s.supportsAccountBalances === true);
+  if (txns.length === 0 && !hasBalanceConsumer) {
     baseLogger("No transactions found, skipping save");
     report.notices.push("No transactions found, skipping save");
     return;
@@ -89,6 +92,12 @@ export async function saveResults(
       const skippedPending = txns.length - storageTxns.length;
       const { name } = storage.constructor;
       const logger = baseLogger.extend(name);
+      if (txns.length === 0 && storage.supportsAccountBalances !== true) {
+        logger(
+          "No transactions found and storage does not support account balances, skipping save",
+        );
+        return;
+      }
       const steps: Array<Step> = [];
       report.timings ??= [];
       const timings = report.timings;

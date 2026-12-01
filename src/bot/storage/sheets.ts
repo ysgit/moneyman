@@ -28,6 +28,7 @@ const BALANCES_HEADERS = [
 ];
 
 export class GoogleSheetsStorage implements TransactionStorage {
+  readonly supportsAccountBalances = true;
   private worksheetName: string;
 
   constructor(private config: MoneymanConfig) {

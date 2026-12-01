@@ -590,11 +590,17 @@ describe("per-run storage ownership", () => {
 });
 
 describe("account balance forwarding", () => {
-  it("forwards numeric account balances even when there are zero transactions", async () => {
-    const storage = mock<TransactionStorage>();
-    storage.saveTransactions.mockImplementation(async (txns) =>
-      createSaveStats("test", undefined, txns),
+  it("forwards numeric account balances on quiet days only to storages with supportsAccountBalances", async () => {
+    const balanceStorage = mock<TransactionStorage>({
+      supportsAccountBalances: true,
+    });
+    balanceStorage.saveTransactions.mockImplementation(async (txns) =>
+      createSaveStats("GoogleSheetsStorage", "_moneyman", txns),
     );
+    const nonBalanceStorage = mock<TransactionStorage>();
+    const optOutStorage = mock<TransactionStorage>({
+      supportsAccountBalances: false,
+    });
     const report = createRunReport();
 
     await saveResults(
@@ -628,12 +634,12 @@ describe("account balance forwarding", () => {
         },
       ],
       report,
-      [storage],
+      [balanceStorage, nonBalanceStorage, optOutStorage],
     );
 
-    expect(storage.saveTransactions).toHaveBeenCalledTimes(1);
-    expect(storage.saveTransactions.mock.calls[0][0]).toEqual([]);
-    expect(storage.saveTransactions.mock.calls[0][2]).toMatchObject({
+    expect(balanceStorage.saveTransactions).toHaveBeenCalledTimes(1);
+    expect(balanceStorage.saveTransactions.mock.calls[0][0]).toEqual([]);
+    expect(balanceStorage.saveTransactions.mock.calls[0][2]).toMatchObject({
       accountBalances: [
         {
           scrapedAt: "2026-11-30T10:00:00.000Z",
@@ -651,10 +657,47 @@ describe("account balance forwarding", () => {
         },
       ],
     });
+    expect(nonBalanceStorage.saveTransactions).not.toHaveBeenCalled();
+    expect(optOutStorage.saveTransactions).not.toHaveBeenCalled();
+    expect(report.timings).toHaveLength(1);
+  });
+
+  it("skips saving on quiet days when no storage supports account balances", async () => {
+    jest.mocked(fs.appendFile).mockClear();
+    const cfg = config();
+    cfg.storage.localJson = { enabled: true, path: "/tmp/moneyman-test" };
+    const jsonStorage = new LocalJsonStorage(cfg);
+    const jsonSaveSpy = jest.spyOn(jsonStorage, "saveTransactions");
+    const mockStorage = mock<TransactionStorage>();
+    const report = createRunReport();
+
+    await saveResults(
+      [
+        {
+          companyId: CompanyTypes.mizrahi,
+          scrapedAt: "2026-11-30T10:00:00.000Z",
+          result: {
+            success: true,
+            accounts: [
+              { accountNumber: "572-332818", balance: 62251, txns: [] },
+            ],
+          },
+        },
+      ],
+      report,
+      [jsonStorage, mockStorage],
+    );
+
+    expect(jsonSaveSpy).not.toHaveBeenCalled();
+    expect(fs.appendFile).not.toHaveBeenCalled();
+    expect(mockStorage.saveTransactions).not.toHaveBeenCalled();
+    expect(report.notices).toContain("No transactions found, skipping save");
   });
 
   it("still skips saving when both transactions and numeric balances are empty", async () => {
-    const storage = mock<TransactionStorage>();
+    const storage = mock<TransactionStorage>({
+      supportsAccountBalances: true,
+    });
     const report = createRunReport();
 
     await saveResults(

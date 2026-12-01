@@ -226,6 +226,10 @@ describe("GoogleSheetsStorage", () => {
       setSheetsByTitle({ _moneyman: mockSheet });
     });
 
+    it("opts into quiet-day account balance saves", () => {
+      expect(storage.supportsAccountBalances).toBe(true);
+    });
+
     it("appends balance rows to existing _balances sheet even when txns is empty", async () => {
       const mockBalancesSheet = mock<GoogleSpreadsheetWorksheet>();
       mockBalancesSheet.addRows.mockResolvedValue([]);
