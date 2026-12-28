@@ -37,6 +37,12 @@ storage: {
      * @default "_balances"
      */
     balancesWorksheetName?: string;
+    /**
+     * The name of the sheet you want to append per-account scrape health rows to
+     * (created automatically with headers if it does not exist)
+     * @default "_scrape_log"
+     */
+    scrapeLogWorksheetName?: string;
   };
 };
 ```

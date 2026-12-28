@@ -58,6 +58,17 @@
       // "blockByDefault": false
     },
     "notifications": {
+      // Optional private email alerts via Resend HTTPS API (default: failure-only, summary body without report.html)
+      // "email": {
+      //   "provider": "resend",
+      //   "apiKey": "re_your_resend_api_key",
+      //   "from": "Moneyman <onboarding@resend.dev>",
+      //   "to": "you@example.com",
+      //   // Only email when at least one account/storage/run fails (default: true)
+      //   "onlyOnFailure": true,
+      //   // Attach the full offline report.html with transactions, logs, and screenshots (default: false)
+      //   "sendReportFile": false
+      // },
       // Telegram notifications
       // "telegram": {
       //   "apiKey": "your-telegram-api-key",

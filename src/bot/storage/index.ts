@@ -9,7 +9,10 @@ import {
 } from "../../types.js";
 import { randomUUID } from "node:crypto";
 import { createLogger } from "../../utils/logger.js";
-import { loggerContextStore } from "../../utils/asyncContext.js";
+import {
+  loggerContextStore,
+  runContextStore,
+} from "../../utils/asyncContext.js";
 import { sendError } from "../notifier.js";
 import type { RunReport, Step } from "../runReport.js";
 import { ActualBudgetStorage } from "./actual.js";
@@ -64,23 +67,37 @@ export async function saveResults(
   const hasBalanceConsumer =
     accountBalances.length > 0 &&
     storages.some((s) => s.supportsAccountBalances === true);
-  if (txns.length === 0 && !hasBalanceConsumer) {
+  const hasScrapeLogConsumer =
+    results.length > 0 && storages.some((s) => s.supportsScrapeLog === true);
+  if (txns.length === 0 && !hasBalanceConsumer && !hasScrapeLogConsumer) {
     baseLogger("No transactions found, skipping save");
     report.notices.push("No transactions found, skipping save");
     return;
   }
   const nonPendingTxns = nonPendingTransactions(txns);
 
+  const runId = resolveRunId();
+  const usedTimingIds = new Set<string>();
+
   // Build context with per-account scraping results
   const context: SaveContext = {
     accountResults: results.map((r) => ({
+      scrapedAt: r.scrapedAt,
+      runId,
       companyId: r.companyId,
+      scrapeId: r.scrapeId,
       success: r.result.success,
       errorType: r.result.errorType,
       errorMessage: r.result.errorMessage,
       accountCount: r.result.accounts?.length ?? 0,
       txnCount:
         r.result.accounts?.reduce((sum, a) => sum + a.txns.length, 0) ?? 0,
+      durationSec: matchScraperDurationSec(
+        report.timings,
+        r.companyId,
+        r.scrapeId,
+        usedTimingIds,
+      ),
     })),
     accountBalances,
   };
@@ -92,9 +109,13 @@ export async function saveResults(
       const skippedPending = txns.length - storageTxns.length;
       const { name } = storage.constructor;
       const logger = baseLogger.extend(name);
-      if (txns.length === 0 && storage.supportsAccountBalances !== true) {
+      const wantsEmptyTxns =
+        (accountBalances.length > 0 &&
+          storage.supportsAccountBalances === true) ||
+        (results.length > 0 && storage.supportsScrapeLog === true);
+      if (txns.length === 0 && !wantsEmptyTxns) {
         logger(
-          "No transactions found and storage does not support account balances, skipping save",
+          "No transactions found and storage does not support account balances or scrape logs, skipping save",
         );
         return;
       }
@@ -230,4 +251,40 @@ function resultsToAccountBalances(
   }
 
   return balances;
+}
+
+function resolveRunId(): string | undefined {
+  const rawMetadata = process.env.MONEYMAN_RUN_METADATA;
+  if (rawMetadata) {
+    try {
+      const parsed = JSON.parse(rawMetadata) as { runId?: unknown };
+      if (typeof parsed.runId === "string" && parsed.runId.trim()) {
+        return parsed.runId.trim();
+      }
+    } catch {
+      // Ignore malformed metadata and fall back to in-process runId
+    }
+  }
+  return runContextStore.getStore()?.runId;
+}
+
+function matchScraperDurationSec(
+  timings: readonly RunTiming[] | undefined,
+  companyId: AccountScrapeResult["companyId"],
+  scrapeId: string | undefined,
+  usedTimingIds: Set<string>,
+): number | undefined {
+  if (!timings?.length) return undefined;
+  const match = timings.find(
+    (t) =>
+      t.kind === "scraper" &&
+      !usedTimingIds.has(t.id) &&
+      t.companyId === companyId &&
+      t.scrapeId === scrapeId &&
+      typeof t.endedAt === "number",
+  );
+  if (!match || match.endedAt === undefined) return undefined;
+  usedTimingIds.add(match.id);
+  const seconds = Math.max(0, (match.endedAt - match.startedAt) / 1000);
+  return Number(seconds.toFixed(1));
 }

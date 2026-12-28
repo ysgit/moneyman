@@ -72,6 +72,16 @@ jest.mock("./bot/notifier.js", () => ({
   sendPhotos: jest.fn().mockResolvedValue(undefined),
   reportTransport: undefined,
 }));
+jest.mock("./bot/emailNotifier.js", () => {
+  const actual = jest.requireActual<typeof import("./bot/emailNotifier.js")>(
+    "./bot/emailNotifier.js",
+  );
+  return {
+    ...actual,
+    sendRunEmailIfNeeded: jest.fn().mockResolvedValue(false),
+    sendFatalErrorEmail: jest.fn().mockResolvedValue(false),
+  };
+});
 jest.mock("./server.js", () => ({ startServer: jest.fn() }));
 jest.mock("./utils/secure-log.js", () => ({
   enableDebugLoggingIfNeeded: jest.fn(),
@@ -1897,6 +1907,109 @@ describe("index", () => {
       const handle = await runner.startRun("manual");
       await expect(handle.finished).rejects.toThrow("boom");
       expect(await runner.isRunning()).toBe(false);
+    });
+  });
+
+  describe("email alert wiring", () => {
+    const emailConfig = {
+      apiKey: "re_test_123",
+      from: "Moneyman <onboarding@resend.dev>",
+      to: "user@example.com",
+    };
+
+    it("sends a failure email alert before sendLogFile cleans up logs", async () => {
+      const order: string[] = [];
+      await loadEntrypoint(
+        false,
+        false,
+        (scrape) => {
+          const { config } =
+            jest.requireMock<typeof import("./config.js")>("./config.js");
+          config.options.notifications = NotificationOptionsSchema.parse({
+            email: { ...emailConfig, sendReportFile: true },
+          });
+          const { readReportLogs } = jest.requireMock<
+            typeof import("./utils/secure-log.js")
+          >("./utils/secure-log.js");
+          jest.mocked(readReportLogs).mockReturnValue("captured run logs");
+          const { sendRunEmailIfNeeded } = jest.requireMock<
+            typeof import("./bot/emailNotifier.js")
+          >("./bot/emailNotifier.js");
+          jest.mocked(sendRunEmailIfNeeded).mockImplementationOnce(async () => {
+            order.push("email");
+            return true;
+          });
+          scrape.mockResolvedValueOnce({
+            results: [accountResult(CompanyTypes.isracard, false)],
+            domains: {},
+          });
+        },
+        ({ sendLogFile }) => {
+          sendLogFile.mockImplementationOnce(async () => {
+            order.push("sendLogFile");
+          });
+        },
+      );
+
+      const { sendRunEmailIfNeeded } = await import("./bot/emailNotifier.js");
+      expect(sendRunEmailIfNeeded).toHaveBeenCalledWith(
+        expect.objectContaining({ failed: true }),
+        expect.objectContaining({ ...emailConfig, sendReportFile: true }),
+        { logs: "captured run logs" },
+      );
+      expect(order).toEqual(["email", "sendLogFile"]);
+    });
+
+    it("does not read report logs when email.sendReportFile is false", async () => {
+      await loadEntrypoint(false, false, (scrape) => {
+        const { config } =
+          jest.requireMock<typeof import("./config.js")>("./config.js");
+        config.options.notifications = NotificationOptionsSchema.parse({
+          email: emailConfig,
+        });
+        scrape.mockResolvedValueOnce({
+          results: [accountResult(CompanyTypes.isracard, false)],
+          domains: {},
+        });
+      });
+
+      const { readReportLogs } = await import("./utils/secure-log.js");
+      const { sendRunEmailIfNeeded } = await import("./bot/emailNotifier.js");
+      expect(readReportLogs).not.toHaveBeenCalled();
+      expect(sendRunEmailIfNeeded).toHaveBeenCalledWith(
+        expect.objectContaining({ failed: true }),
+        expect.objectContaining({ ...emailConfig, sendReportFile: false }),
+        { logs: undefined },
+      );
+    });
+
+    it("sends fatal error email when a one-shot run rejects", async () => {
+      const acquired = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const held = locks.request("moneyman-scrape", async () => {
+        acquired.resolve();
+        await release.promise;
+      });
+      await acquired.promise;
+      try {
+        await loadEntrypoint(false, false, () => {
+          const { config } =
+            jest.requireMock<typeof import("./config.js")>("./config.js");
+          config.options.notifications = NotificationOptionsSchema.parse({
+            email: emailConfig,
+          });
+        });
+        const { sendFatalErrorEmail } = await import("./bot/emailNotifier.js");
+        expect(sendFatalErrorEmail).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "Unhandled rejection: A scrape is already in progress",
+          ),
+          expect.objectContaining(emailConfig),
+        );
+      } finally {
+        release.resolve();
+        await held;
+      }
     });
   });
 });

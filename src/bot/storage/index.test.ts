@@ -719,3 +719,152 @@ describe("account balance forwarding", () => {
     expect(report.notices).toContain("No transactions found, skipping save");
   });
 });
+
+describe("scrape log forwarding", () => {
+  const originalMetadata = process.env.MONEYMAN_RUN_METADATA;
+
+  afterEach(() => {
+    if (originalMetadata === undefined) {
+      delete process.env.MONEYMAN_RUN_METADATA;
+    } else {
+      process.env.MONEYMAN_RUN_METADATA = originalMetadata;
+    }
+  });
+
+  it("forwards enriched accountResults on total-failure runs only to storages with supportsScrapeLog", async () => {
+    process.env.MONEYMAN_RUN_METADATA = JSON.stringify({
+      runId: "52206097146",
+    });
+    const logStorage = mock<TransactionStorage>({
+      supportsScrapeLog: true,
+    });
+    logStorage.saveTransactions.mockImplementation(async (txns) =>
+      createSaveStats("GoogleSheetsStorage", "_moneyman", txns),
+    );
+    const balanceOnlyStorage = mock<TransactionStorage>({
+      supportsAccountBalances: true,
+    });
+    const plainStorage = mock<TransactionStorage>();
+    const report = createRunReport();
+    report.timings = [
+      {
+        id: "scraper-1",
+        kind: "scraper",
+        name: "isracard · main-card",
+        companyId: CompanyTypes.isracard,
+        scrapeId: "main-card",
+        startedAt: 10_000,
+        endedAt: 14_250,
+        failed: true,
+      },
+      {
+        id: "scraper-2",
+        kind: "scraper",
+        name: "visaCal",
+        companyId: CompanyTypes.visaCal,
+        startedAt: 15_000,
+        endedAt: 17_000,
+        failed: true,
+      },
+    ];
+
+    await runContextStore.run({ runId: "fallback-uuid" }, () =>
+      saveResults(
+        [
+          {
+            companyId: CompanyTypes.isracard,
+            scrapeId: "main-card",
+            scrapedAt: "2026-12-28T10:00:00.000Z",
+            result: {
+              success: false,
+              errorType: "GENERAL_ERROR" as never,
+              errorMessage: "Login timeout",
+            },
+          },
+          {
+            companyId: CompanyTypes.visaCal,
+            scrapedAt: "2026-12-28T10:00:00.000Z",
+            result: {
+              success: false,
+              errorType: "INVALID_PASSWORD" as never,
+              errorMessage: "Wrong credentials",
+            },
+          },
+        ],
+        report,
+        [logStorage, balanceOnlyStorage, plainStorage],
+      ),
+    );
+
+    expect(logStorage.saveTransactions).toHaveBeenCalledTimes(1);
+    expect(logStorage.saveTransactions.mock.calls[0][0]).toEqual([]);
+    expect(logStorage.saveTransactions.mock.calls[0][2]).toMatchObject({
+      accountResults: [
+        {
+          scrapedAt: "2026-12-28T10:00:00.000Z",
+          runId: "52206097146",
+          companyId: CompanyTypes.isracard,
+          scrapeId: "main-card",
+          success: false,
+          errorType: "GENERAL_ERROR",
+          errorMessage: "Login timeout",
+          accountCount: 0,
+          txnCount: 0,
+          durationSec: 4.3,
+        },
+        {
+          scrapedAt: "2026-12-28T10:00:00.000Z",
+          runId: "52206097146",
+          companyId: CompanyTypes.visaCal,
+          scrapeId: undefined,
+          success: false,
+          errorType: "INVALID_PASSWORD",
+          errorMessage: "Wrong credentials",
+          accountCount: 0,
+          txnCount: 0,
+          durationSec: 2,
+        },
+      ],
+    });
+    expect(balanceOnlyStorage.saveTransactions).not.toHaveBeenCalled();
+    expect(plainStorage.saveTransactions).not.toHaveBeenCalled();
+  });
+
+  it("falls back to runContextStore runId when MONEYMAN_RUN_METADATA is absent or invalid", async () => {
+    process.env.MONEYMAN_RUN_METADATA = "{not-json";
+    const logStorage = mock<TransactionStorage>({
+      supportsScrapeLog: true,
+    });
+    logStorage.saveTransactions.mockImplementation(async (txns) =>
+      createSaveStats("GoogleSheetsStorage", "_moneyman", txns),
+    );
+    const report = createRunReport();
+
+    await runContextStore.run({ runId: "ctx-run-uuid" }, () =>
+      saveResults(
+        [
+          {
+            companyId: CompanyTypes.hapoalim,
+            scrapedAt: "2026-12-28T10:00:00.000Z",
+            result: {
+              success: true,
+              accounts: [{ accountNumber: "123", txns: [] }],
+            },
+          },
+        ],
+        report,
+        [logStorage],
+      ),
+    );
+
+    expect(logStorage.saveTransactions.mock.calls[0][2]).toMatchObject({
+      accountResults: [
+        expect.objectContaining({
+          runId: "ctx-run-uuid",
+          companyId: CompanyTypes.hapoalim,
+          success: true,
+        }),
+      ],
+    });
+  });
+});

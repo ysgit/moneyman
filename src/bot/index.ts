@@ -27,6 +27,9 @@ export async function runWithStorage(
   const sendReportFile =
     Boolean(reportTransport) &&
     (config.options.notifications.telegram?.sendReportFileToTelegram ?? false);
+  const embedReportScreenshots =
+    sendReportFile ||
+    (config.options.notifications.email?.sendReportFile ?? false);
   const sendFailureScreenshots =
     Boolean(reportTransport) &&
     (config.options.notifications.telegram?.sendFailureScreenshotsToTelegram ??
@@ -89,7 +92,7 @@ export async function runWithStorage(
             logger(`Failed to send failure screenshots`, e);
           }
         }
-        if (!reportTransport || !sendReportFile) return;
+        if (!embedReportScreenshots) return;
         report.screenshots.push(
           ...(await Promise.all(
             photos.map(async ({ photoPath, caption }) => ({

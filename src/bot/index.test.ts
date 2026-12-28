@@ -375,4 +375,39 @@ describe("runWithStorage report logs", () => {
 
     expect(finish).toHaveBeenCalledWith(undefined);
   });
+
+  it("embeds screenshots without Telegram when email.sendReportFile is true", async () => {
+    config.options.notifications = NotificationOptionsSchema.parse({
+      email: {
+        apiKey: "re_test_123",
+        from: "Moneyman <onboarding@resend.dev>",
+        to: "user@example.com",
+        sendReportFile: true,
+      },
+    });
+    jest.replaceProperty(notifier, "reportTransport", undefined);
+    const png = await sharp({
+      create: {
+        width: 10,
+        height: 10,
+        channels: 3,
+        background: "#ffffff",
+      },
+    })
+      .png()
+      .toBuffer();
+    jest.mocked(readFile).mockResolvedValue(png);
+
+    const { report } = await runWithStorage(
+      async ({ failureScreenshotsHandler }) => {
+        await failureScreenshotsHandler([
+          { photoPath: "email-screenshot.png", caption: "Failure" },
+        ]);
+      },
+      [mock<TransactionStorage>()],
+    );
+
+    expect(readFile).toHaveBeenCalledWith("email-screenshot.png");
+    expect(report.screenshots).toHaveLength(1);
+  });
 });

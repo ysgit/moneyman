@@ -36,12 +36,16 @@ export type CategoryDef = {
 };
 
 export interface AccountStatus {
+  scrapedAt?: string;
+  runId?: string;
   companyId: string;
+  scrapeId?: string;
   success: boolean;
   errorType?: string;
   errorMessage?: string;
   accountCount?: number;
   txnCount?: number;
+  durationSec?: number;
 }
 
 export interface AccountBalanceSnapshot {
@@ -68,6 +72,12 @@ export interface TransactionStorage {
    * are empty but `context.accountBalances` is non-empty. Defaults to false.
    */
   readonly supportsAccountBalances?: boolean;
+  /**
+   * Receive `saveTransactions([], ...)` calls even when transactions and
+   * balances are empty so per-account scrape health can still be logged.
+   * Defaults to false.
+   */
+  readonly supportsScrapeLog?: boolean;
   canSave(): boolean;
   /** Called with completed transactions unless supportsPendingTransactions is true. */
   saveTransactions(

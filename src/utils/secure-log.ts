@@ -26,14 +26,15 @@ export function enableDebugLoggingIfNeeded() {
 
 export function readReportLogs(): string | undefined {
   const telegram = config.options.notifications?.telegram;
+  const email = config.options.notifications?.email;
   const logFilePath = process.env.MONEYMAN_LOG_FILE_PATH;
-  if (
-    unsafeStdout ||
-    !telegram?.chatId ||
-    !telegram.sendLogFileToTelegram ||
-    !telegram.sendReportFileToTelegram ||
-    !logFilePath
-  ) {
+  const telegramNeedsLogs = Boolean(
+    telegram?.chatId &&
+    telegram.sendLogFileToTelegram &&
+    telegram.sendReportFileToTelegram,
+  );
+  const emailNeedsLogs = Boolean(email?.sendReportFile);
+  if (unsafeStdout || (!telegramNeedsLogs && !emailNeedsLogs) || !logFilePath) {
     return;
   }
 
@@ -61,6 +62,7 @@ export async function sendLogFile(
   );
   const hasAnyLogDest =
     (telegram?.chatId && telegram?.sendLogFileToTelegram) ||
+    Boolean(config.options.notifications?.email?.sendReportFile) ||
     logStorages.length > 0;
 
   if (!hasAnyLogDest) {
