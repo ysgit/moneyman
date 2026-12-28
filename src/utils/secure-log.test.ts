@@ -216,4 +216,42 @@ describe("secure logs", () => {
       expect.anything(),
     );
   });
+
+  it("reads report logs and suppresses the no-destination warning when email.sendReportFile is true", async () => {
+    const { config } = await import("../config.js");
+    const { NotificationOptionsSchema } = await import("../config.schema.js");
+    config.options.notifications = NotificationOptionsSchema.parse({
+      email: {
+        apiKey: "re_test_123",
+        from: "Moneyman <onboarding@resend.dev>",
+        to: "user@example.com",
+        sendReportFile: true,
+      },
+    });
+    const { readReportLogs, sendLogFile } = await import("./secure-log.js");
+    const { logToPublicLog } = await import("./logger.js");
+
+    expect(readReportLogs()).toBe("the logs of the run");
+    await sendLogFile(false);
+    expect(logToPublicLog).not.toHaveBeenCalledWith(
+      expect.stringContaining("no log destinations"),
+      expect.anything(),
+    );
+  });
+
+  it("omits report logs when email.sendReportFile is false and Telegram is unconfigured", async () => {
+    const { config } = await import("../config.js");
+    const { NotificationOptionsSchema } = await import("../config.schema.js");
+    config.options.notifications = NotificationOptionsSchema.parse({
+      email: {
+        apiKey: "re_test_123",
+        from: "Moneyman <onboarding@resend.dev>",
+        to: "user@example.com",
+        sendReportFile: false,
+      },
+    });
+    const { readReportLogs } = await import("./secure-log.js");
+
+    expect(readReportLogs()).toBeUndefined();
+  });
 });

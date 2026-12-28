@@ -15,6 +15,11 @@ import {
   reportUpdateIntervalMs,
   requestOtpCode,
 } from "./bot/notifier.js";
+import {
+  sendFatalErrorEmail,
+  sendRunEmailIfNeeded,
+  shouldSendEmailAlert,
+} from "./bot/emailNotifier.js";
 import { createLogger, logToPublicLog } from "./utils/logger.js";
 import {
   sendLogFile,
@@ -62,7 +67,11 @@ console.log("Starting...");
 
 const processHandlers = registerProcessHandlers({
   logger,
-  notify: (message) => sendError(message),
+  notify: (message) =>
+    Promise.all([
+      sendError(message),
+      sendFatalErrorEmail(message, latestRunConfig.options.notifications.email),
+    ]),
   onFatal: () => {
     process.exitCode = 1;
   },
@@ -365,6 +374,14 @@ async function run(
             intervalMs: reportUpdateIntervalMs,
           }).finish(logs);
           publication.logsSent = publication.reportSent && logs !== undefined;
+        }
+        const emailConfig = (prepared?.snapshot ?? latestRunConfig).options
+          .notifications.email;
+        if (shouldSendEmailAlert(report, emailConfig)) {
+          const emailLogs = emailConfig.sendReportFile
+            ? readReportLogs()
+            : undefined;
+          await sendRunEmailIfNeeded(report, emailConfig, { logs: emailLogs });
         }
       } finally {
         await sendLogFile(

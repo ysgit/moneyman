@@ -7,6 +7,7 @@ import {
 import { JWT } from "google-auth-library";
 import type {
   AccountBalanceSnapshot,
+  AccountStatus,
   SaveContext,
   TransactionRow,
   TransactionStorage,
@@ -15,11 +16,14 @@ import { sendError } from "../notifier.js";
 import { sendDeprecationMessage } from "../deprecationManager.js";
 import { createSaveStats } from "../saveStats.js";
 import { tableRow } from "../transactionTableRow.js";
+import { truncateError } from "../truncateError.js";
 import type { MoneymanConfig } from "../../config.js";
 
 const logger = createLogger("GoogleSheetsStorage");
 const DEFAULT_WORKSHEET_NAME = "_moneyman";
 const DEFAULT_BALANCES_WORKSHEET_NAME = "_balances";
+const DEFAULT_SCRAPE_LOG_WORKSHEET_NAME = "_scrape_log";
+const MAX_SCRAPE_LOG_ERROR_CHARS = 1000;
 const BALANCES_HEADERS = [
   "scraped_at",
   "account",
@@ -27,11 +31,24 @@ const BALANCES_HEADERS = [
   "balance",
   "currency",
 ];
+const SCRAPE_LOG_HEADERS = [
+  "scraped_at",
+  "run_id",
+  "account_alias",
+  "company_id",
+  "status",
+  "error_type",
+  "error_message",
+  "tx_count",
+  "duration_sec",
+];
 
 export class GoogleSheetsStorage implements TransactionStorage {
   readonly supportsAccountBalances = true;
+  readonly supportsScrapeLog = true;
   private worksheetName: string;
   private balancesWorksheetName: string;
+  private scrapeLogWorksheetName: string;
 
   constructor(private config: MoneymanConfig) {
     this.worksheetName =
@@ -39,6 +56,9 @@ export class GoogleSheetsStorage implements TransactionStorage {
     this.balancesWorksheetName =
       this.config.storage.googleSheets?.balancesWorksheetName ||
       DEFAULT_BALANCES_WORKSHEET_NAME;
+    this.scrapeLogWorksheetName =
+      this.config.storage.googleSheets?.scrapeLogWorksheetName ||
+      DEFAULT_SCRAPE_LOG_WORKSHEET_NAME;
   }
   canSave() {
     return Boolean(this.config.storage.googleSheets);
@@ -55,7 +75,12 @@ export class GoogleSheetsStorage implements TransactionStorage {
       },
     });
     const accountBalances = context?.accountBalances ?? [];
-    if (txns.length === 0 && accountBalances.length === 0) {
+    const accountResults = context?.accountResults ?? [];
+    if (
+      txns.length === 0 &&
+      accountBalances.length === 0 &&
+      accountResults.length === 0
+    ) {
       return stats;
     }
 
@@ -158,7 +183,53 @@ export class GoogleSheetsStorage implements TransactionStorage {
       await this.saveAccountBalances(doc, accountBalances, onProgress);
     }
 
+    if (accountResults.length > 0) {
+      await this.saveScrapeLog(doc, accountResults, onProgress);
+    }
+
     return stats;
+  }
+
+  private async saveScrapeLog(
+    doc: GoogleSpreadsheet,
+    accountResults: AccountStatus[],
+    onProgress: (status: string) => Promise<void>,
+  ) {
+    try {
+      await onProgress(
+        `Saving ${accountResults.length} scrape log rows to ${this.scrapeLogWorksheetName}`,
+      );
+      let logSheet = doc.sheetsByTitle[this.scrapeLogWorksheetName];
+      if (!logSheet) {
+        logSheet = await doc.addSheet({
+          title: this.scrapeLogWorksheetName,
+          headerValues: SCRAPE_LOG_HEADERS,
+        });
+      }
+      await logSheet.addRows(
+        accountResults.map((r) => ({
+          scraped_at: r.scrapedAt ?? "",
+          run_id: r.runId ?? "",
+          account_alias: r.scrapeId || r.companyId,
+          company_id: r.companyId,
+          status: r.success ? "ok" : "failed",
+          error_type: r.success ? "" : (r.errorType ?? ""),
+          error_message:
+            r.success || !r.errorMessage
+              ? ""
+              : truncateError(r.errorMessage, {
+                  maxChars: MAX_SCRAPE_LOG_ERROR_CHARS,
+                  maxLines: 6,
+                }),
+          tx_count: r.txnCount ?? 0,
+          duration_sec: r.durationSec ?? "",
+        })),
+      );
+    } catch (error) {
+      logger("Error saving scrape log", error);
+      sendError(error, "GoogleSheetsStorage::saveScrapeLog");
+      await onProgress(`Saving scrape log failed: ${error}`);
+    }
   }
 
   private async saveAccountBalances(

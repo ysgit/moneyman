@@ -87,6 +87,54 @@ describe("config", () => {
     expect(NotificationOptionsSchema.parse({}).telegram).toBeUndefined();
   });
 
+  describe("email notifications schema", () => {
+    const baseEmail = {
+      apiKey: "re_test_123",
+      from: "Moneyman <onboarding@resend.dev>",
+      to: "user@example.com",
+    };
+
+    it("does not configure email when omitted", () => {
+      expect(NotificationOptionsSchema.parse({}).email).toBeUndefined();
+    });
+
+    it("defaults provider to resend, onlyOnFailure to true, and sendReportFile to false", () => {
+      const parsed = NotificationOptionsSchema.parse({ email: baseEmail });
+      expect(parsed.email).toEqual({
+        provider: "resend",
+        apiKey: "re_test_123",
+        from: "Moneyman <onboarding@resend.dev>",
+        to: "user@example.com",
+        onlyOnFailure: true,
+        sendReportFile: false,
+      });
+    });
+
+    it("preserves explicit onlyOnFailure and sendReportFile flags", () => {
+      const parsed = NotificationOptionsSchema.parse({
+        email: {
+          ...baseEmail,
+          onlyOnFailure: false,
+          sendReportFile: true,
+        },
+      });
+      expect(parsed.email?.onlyOnFailure).toBe(false);
+      expect(parsed.email?.sendReportFile).toBe(true);
+    });
+
+    it.each([
+      ["missing apiKey", { from: baseEmail.from, to: baseEmail.to }],
+      ["empty apiKey", { ...baseEmail, apiKey: "" }],
+      ["invalid to email", { ...baseEmail, to: "not-an-email" }],
+      ["invalid from address", { ...baseEmail, from: "no-at-sign" }],
+      ["unsupported provider", { ...baseEmail, provider: "smtp" }],
+    ])("rejects email config with %s", (_label, email) => {
+      expect(NotificationOptionsSchema.safeParse({ email }).success).toBe(
+        false,
+      );
+    });
+  });
+
   it("should allow manual-only runs or a valid cron schedule", () => {
     expect(SchedulingOptionsSchema.parse({})).toEqual({});
     for (const cron of ["0 9,21 * * *", "*/15 * * * *", "0 30 21 * * 1-5"]) {
@@ -838,6 +886,28 @@ describe("config", () => {
         GoogleSheetsSchema.safeParse({
           ...baseGoogleSheets,
           balancesWorksheetName: "",
+        }).success,
+      ).toBe(false);
+    });
+
+    it("defaults scrapeLogWorksheetName to _scrape_log when omitted", () => {
+      const parsed = GoogleSheetsSchema.parse(baseGoogleSheets);
+      expect(parsed.scrapeLogWorksheetName).toBe("_scrape_log");
+    });
+
+    it("preserves a custom scrapeLogWorksheetName", () => {
+      const parsed = GoogleSheetsSchema.parse({
+        ...baseGoogleSheets,
+        scrapeLogWorksheetName: "custom_scrape_log",
+      });
+      expect(parsed.scrapeLogWorksheetName).toBe("custom_scrape_log");
+    });
+
+    it("rejects an empty scrapeLogWorksheetName", () => {
+      expect(
+        GoogleSheetsSchema.safeParse({
+          ...baseGoogleSheets,
+          scrapeLogWorksheetName: "",
         }).success,
       ).toBe(false);
     });

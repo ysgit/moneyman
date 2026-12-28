@@ -50,6 +50,7 @@ describe("GoogleSheetsStorage", () => {
       sheetId: "test-sheet-id",
       worksheetName: "_moneyman",
       balancesWorksheetName: "_balances",
+      scrapeLogWorksheetName: "_scrape_log",
     };
 
     storage = new GoogleSheetsStorage(mockConfig);
@@ -371,6 +372,195 @@ describe("GoogleSheetsStorage", () => {
       expect(sendError).toHaveBeenCalledWith(
         expect.any(Error),
         "GoogleSheetsStorage::saveAccountBalances",
+      );
+    });
+  });
+
+  describe("scrape log", () => {
+    const sampleResults = [
+      {
+        scrapedAt: "2026-12-28T10:00:00.000Z",
+        runId: "52206097146",
+        companyId: "hapoalim",
+        scrapeId: "household-bank",
+        success: true,
+        accountCount: 1,
+        txnCount: 7,
+        durationSec: 12.4,
+      },
+      {
+        scrapedAt: "2026-12-28T10:00:00.000Z",
+        runId: "52206097146",
+        companyId: "isracard",
+        success: false,
+        errorType: "GENERAL_ERROR",
+        errorMessage: "Login failed\n    at scrape (/app/index.js:10:5)",
+        accountCount: 0,
+        txnCount: 0,
+        durationSec: 3.5,
+      },
+    ];
+
+    function setSheetsByTitle(
+      sheets: Record<string, GoogleSpreadsheetWorksheet>,
+    ) {
+      Object.defineProperty(mockDoc, "sheetsByTitle", {
+        value: sheets,
+        configurable: true,
+        writable: true,
+      });
+    }
+
+    afterEach(() => {
+      setSheetsByTitle({ _moneyman: mockSheet });
+    });
+
+    it("opts into scrape log saves even when transactions and balances are empty", () => {
+      expect(storage.supportsScrapeLog).toBe(true);
+    });
+
+    it("appends scrape log rows to existing _scrape_log sheet when txns is empty", async () => {
+      const mockLogSheet = mock<GoogleSpreadsheetWorksheet>();
+      mockLogSheet.addRows.mockResolvedValue([]);
+      setSheetsByTitle({
+        _moneyman: mockSheet,
+        _scrape_log: mockLogSheet,
+      });
+
+      const stats = await storage.saveTransactions([], async () => {}, {
+        accountResults: sampleResults,
+      });
+
+      expect(mockDoc.addSheet).not.toHaveBeenCalled();
+      expect(mockSheet.addRows).not.toHaveBeenCalled();
+      expect(mockLogSheet.addRows).toHaveBeenCalledWith([
+        {
+          scraped_at: "2026-12-28T10:00:00.000Z",
+          run_id: "52206097146",
+          account_alias: "household-bank",
+          company_id: "hapoalim",
+          status: "ok",
+          error_type: "",
+          error_message: "",
+          tx_count: 7,
+          duration_sec: 12.4,
+        },
+        {
+          scraped_at: "2026-12-28T10:00:00.000Z",
+          run_id: "52206097146",
+          account_alias: "isracard",
+          company_id: "isracard",
+          status: "failed",
+          error_type: "GENERAL_ERROR",
+          error_message: "Login failed",
+          tx_count: 0,
+          duration_sec: 3.5,
+        },
+      ]);
+      expect(stats).toMatchObject({ total: 0, added: 0 });
+    });
+
+    it("creates _scrape_log sheet with headers when missing and appends rows", async () => {
+      const mockCreatedSheet = mock<GoogleSpreadsheetWorksheet>();
+      mockCreatedSheet.addRows.mockResolvedValue([]);
+      setSheetsByTitle({ _moneyman: mockSheet });
+      mockDoc.addSheet.mockResolvedValue(mockCreatedSheet);
+
+      await storage.saveTransactions([], async () => {}, {
+        accountResults: [sampleResults[0]],
+      });
+
+      expect(mockDoc.addSheet).toHaveBeenCalledWith({
+        title: "_scrape_log",
+        headerValues: [
+          "scraped_at",
+          "run_id",
+          "account_alias",
+          "company_id",
+          "status",
+          "error_type",
+          "error_message",
+          "tx_count",
+          "duration_sec",
+        ],
+      });
+      expect(mockCreatedSheet.addRows).toHaveBeenCalledTimes(1);
+    });
+
+    it("uses configured scrapeLogWorksheetName when provided", async () => {
+      const mockCustomSheet = mock<GoogleSpreadsheetWorksheet>();
+      mockCustomSheet.addRows.mockResolvedValue([]);
+      setSheetsByTitle({ _moneyman: mockSheet });
+      mockDoc.addSheet.mockResolvedValue(mockCustomSheet);
+
+      mockConfig.storage.googleSheets = {
+        ...mockConfig.storage.googleSheets!,
+        scrapeLogWorksheetName: "scrape_health",
+      };
+      const customStorage = new GoogleSheetsStorage(mockConfig);
+
+      await customStorage.saveTransactions([], async () => {}, {
+        accountResults: [sampleResults[0]],
+      });
+
+      expect(mockDoc.addSheet).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "scrape_health" }),
+      );
+      expect(mockCustomSheet.addRows).toHaveBeenCalledTimes(1);
+    });
+
+    it("truncates oversized error messages in _scrape_log", async () => {
+      const mockLogSheet = mock<GoogleSpreadsheetWorksheet>();
+      mockLogSheet.addRows.mockResolvedValue([]);
+      setSheetsByTitle({
+        _moneyman: mockSheet,
+        _scrape_log: mockLogSheet,
+      });
+
+      await storage.saveTransactions([], async () => {}, {
+        accountResults: [
+          {
+            scrapedAt: "2026-12-28T10:00:00.000Z",
+            runId: "r1",
+            companyId: "max",
+            success: false,
+            errorType: "GENERAL_ERROR",
+            errorMessage: "x".repeat(2500),
+            txnCount: 0,
+          },
+        ],
+      });
+
+      const appendedRow = mockLogSheet.addRows.mock.calls[0][0][0] as {
+        error_message: string;
+      };
+      expect(appendedRow.error_message.length).toBeLessThanOrEqual(1000);
+      expect(appendedRow.error_message.endsWith("…")).toBe(true);
+    });
+
+    it("reports scrape-log write errors without corrupting transaction stats", async () => {
+      const mockLogSheet = mock<GoogleSpreadsheetWorksheet>();
+      mockLogSheet.addRows.mockRejectedValue(new Error("Quota exceeded"));
+      setSheetsByTitle({
+        _moneyman: mockSheet,
+        _scrape_log: mockLogSheet,
+      });
+      const tx = transactionRow({ hash: "tx-1", uniqueId: "uid-1" });
+
+      const stats = await storage.saveTransactions([tx], async () => {}, {
+        accountResults: [sampleResults[0]],
+      });
+
+      expect(stats).toMatchObject({
+        total: 1,
+        added: 1,
+        existing: 0,
+        pending: 0,
+        otherSkipped: 0,
+      });
+      expect(sendError).toHaveBeenCalledWith(
+        expect.any(Error),
+        "GoogleSheetsStorage::saveScrapeLog",
       );
     });
   });

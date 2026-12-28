@@ -23,6 +23,10 @@ export const GoogleSheetsSchema = z.object({
     .string()
     .min(1, { error: "Balances worksheet name cannot be empty" })
     .default("_balances"),
+  scrapeLogWorksheetName: z
+    .string()
+    .min(1, { error: "Scrape log worksheet name cannot be empty" })
+    .default("_scrape_log"),
 });
 
 export const YnabSchema = z.object({
@@ -139,7 +143,31 @@ export const SecurityOptionsSchema = z.object({
   blockByDefault: z.boolean().default(false),
 });
 
+export const EmailNotificationSchema = z.object({
+  provider: z.literal("resend").default("resend"),
+  apiKey: z.string().min(1, { error: "Resend API key is required" }),
+  from: z
+    .string()
+    .trim()
+    .min(1, { error: "Sender address is required" })
+    .refine((value) => /@/.test(value), {
+      error: "Sender address must contain an email address",
+    }),
+  to: z.email({ error: "Invalid recipient email address" }),
+  /**
+   * Only send emails when a run fails (account failure, storage error, or fatal error).
+   * @default true
+   */
+  onlyOnFailure: z.boolean().optional().default(true),
+  /**
+   * Attach the full offline report.html (contains scraped transactions, logs, and screenshots).
+   * @default false
+   */
+  sendReportFile: z.boolean().optional().default(false),
+});
+
 export const NotificationOptionsSchema = z.object({
+  email: EmailNotificationSchema.optional(),
   telegram: z
     .object({
       apiKey: z.string().min(1, { error: "Telegram API key is required" }),
