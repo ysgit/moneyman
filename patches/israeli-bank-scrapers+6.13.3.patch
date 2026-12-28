@@ -1,7 +1,8 @@
 diff --git a/node_modules/israeli-bank-scrapers/lib/helpers/browser.js b/node_modules/israeli-bank-scrapers/lib/helpers/browser.js
+index e8163e9..d68decd 100644
 --- a/node_modules/israeli-bank-scrapers/lib/helpers/browser.js
 +++ b/node_modules/israeli-bank-scrapers/lib/helpers/browser.js
-@@ -7,5 +7,7 @@ exports.interceptionPriorities = void 0;
+@@ -7,7 +7,9 @@ exports.interceptionPriorities = void 0;
  exports.maskHeadlessUserAgent = maskHeadlessUserAgent;
  async function maskHeadlessUserAgent(page) {
    const userAgent = await page.evaluate(() => navigator.userAgent);
@@ -10,11 +11,60 @@ diff --git a/node_modules/israeli-bank-scrapers/lib/helpers/browser.js b/node_mo
 +    await page.setUserAgent(userAgent.replace('HeadlessChrome/', 'Chrome/'));
 +  }
  }
+ 
+ /**
+diff --git a/node_modules/israeli-bank-scrapers/lib/scrapers/base-isracard-amex.js b/node_modules/israeli-bank-scrapers/lib/scrapers/base-isracard-amex.js
+index 17393ab..907f9bc 100644
+--- a/node_modules/israeli-bank-scrapers/lib/scrapers/base-isracard-amex.js
++++ b/node_modules/israeli-bank-scrapers/lib/scrapers/base-isracard-amex.js
+@@ -340,6 +340,9 @@ class IsracardAmexBaseScraper extends _baseScraperWithBrowser.BaseScraperWithBro
+       }
+     });
+     await (0, _browser.maskHeadlessUserAgent)(this.page);
++    // The base scraper disables the page cache, but Isracard's bot protection answers 403 to the login
++    // page when the cache is disabled.
++    await this.page.setCacheEnabled(true);
+     await this.navigateTo(`${this.baseUrl}/personalarea/Login`);
+     this.emitProgress(_definitions.ScraperProgressTypes.LoggingIn);
+     const validateUrl = `${this.servicesUrl}?reqName=ValidateIdData`;
 diff --git a/node_modules/israeli-bank-scrapers/lib/scrapers/visa-cal.js b/node_modules/israeli-bank-scrapers/lib/scrapers/visa-cal.js
+index 1e38c90..dde7613 100644
 --- a/node_modules/israeli-bank-scrapers/lib/scrapers/visa-cal.js
 +++ b/node_modules/israeli-bank-scrapers/lib/scrapers/visa-cal.js
-@@ -219,9 +219,37 @@ class VisaCalScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
-     debug('navigate to the password login tab');
+@@ -29,6 +29,9 @@ const TRANSACTIONS_REQUEST_ENDPOINT = 'https://api.cal-online.co.il/Transactions
+ const FRAMES_REQUEST_ENDPOINT = 'https://api.cal-online.co.il/Frames/api/Frames/GetFrameStatus';
+ const PENDING_TRANSACTIONS_REQUEST_ENDPOINT = 'https://api.cal-online.co.il/Transactions/api/approvals/getClearanceRequests';
+ const SSO_AUTHORIZATION_REQUEST_ENDPOINT = 'https://connect.cal-online.co.il/col-rest/calconnect/authentication/SSO';
++const API_BASE_URL = 'https://api.cal-online.co.il/';
++const INIT_REQUEST_ENDPOINT = `${API_BASE_URL}Authentication/api/account/init`;
++const API_REQUEST_DELAY_MS = 300;
+ const InvalidPasswordMessage = 'שם המשתמש או הסיסמה שהוזנו שגויים';
+ const ChangePasswordMessage = 'להחליף סיסמה';
+ const ChangePasswordSubtitle = 'הגיע הזמן לסיסמה חדשה';
+@@ -44,6 +47,12 @@ var TrnTypeCode = /*#__PURE__*/function (TrnTypeCode) {
+ function isAuthModule(result) {
+   return Boolean(result?.auth?.calConnectToken && String(result.auth.calConnectToken).trim());
+ }
++function isCalApiAuthorizationRequest(url, authorization) {
++  return url.startsWith(API_BASE_URL) && /^CALAuthScheme\s+\S+/.test(String(authorization || '').trim());
++}
++function isInitResponse(result) {
++  return Array.isArray(result?.result?.cards);
++}
+ function authModuleOrUndefined(result) {
+   return isAuthModule(result) ? result : undefined;
+ }
+@@ -207,6 +216,9 @@ function convertParsedDataToTransactions(data, pendingData, options) {
+ }
+ class VisaCalScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
+   authorization = undefined;
++  apiAuthRequestPromise = undefined;
++  initResponsePromise = undefined;
++  capturedInitResponse = undefined;
+   openLoginPopup = async () => {
+     debug('open login popup, wait until login button available');
+     await (0, _elementsInteractions.waitUntilElementFound)(this.page, '#ccLoginDesktopBtn', true);
+@@ -220,10 +232,54 @@ class VisaCalScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
      await (0, _elementsInteractions.clickButton)(frame, '#regular-login');
      debug('wait until the password login tab is active');
      await (0, _elementsInteractions.waitUntilElementFound)(frame, 'regular-login');
@@ -48,10 +98,62 @@ diff --git a/node_modules/israeli-bank-scrapers/lib/scrapers/visa-cal.js b/node_
 +      }
 +    }
 +  }
++  async getInitFromSessionStorage() {
++    try {
++      return await (0, _waiting.waitUntil)(() => (0, _storage.getFromSessionStorage)(this.page, 'init'), 'get init data in session storage', 10000, 1000);
++    } catch (e) {
++      const fromNetwork = await this.initResponsePromise;
++      if (!isInitResponse(fromNetwork)) throw e;
++      debug('init data not in session storage, using the account/init response');
++      return fromNetwork;
++    }
++  }
    async getCards() {
-     const initData = await (0, _waiting.waitUntil)(() => (0, _storage.getFromSessionStorage)(this.page, 'init'), 'get init data in session storage', 10000, 1000);
+-    const initData = await (0, _waiting.waitUntil)(() => (0, _storage.getFromSessionStorage)(this.page, 'init'), 'get init data in session storage', 10000, 1000);
++    let initData;
++    if (isInitResponse(this.capturedInitResponse)) {
++      debug('using the account/init response captured during login');
++      initData = this.capturedInitResponse;
++    } else {
++      initData = await this.getInitFromSessionStorage();
++    }
      if (!initData) {
-@@ -288,8 +316,7 @@ class VisaCalScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
+       throw new Error('could not find "init" data in session storage');
+     }
+@@ -265,6 +321,21 @@ class VisaCalScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
+       debug('error while waiting for the token request', e);
+       return undefined;
+     });
++    this.apiAuthRequestPromise = Promise.resolve(this.page.waitForRequest(request => isCalApiAuthorizationRequest(request.url(), request.headers().authorization), {
++      timeout: 20_000
++    })).catch(e => {
++      debug('no api request with an authorization header', e);
++      return undefined;
++    });
++    this.initResponsePromise = Promise.resolve(this.page.waitForResponse(response => response.url().startsWith(INIT_REQUEST_ENDPOINT) && response.request().method() === 'POST', {
++      timeout: 20_000
++    })).then(response => response?.json()).then(result => {
++      this.capturedInitResponse = result;
++      return result;
++    }).catch(e => {
++      debug('account/init response not captured', e);
++      return undefined;
++    });
+     return {
+       loginUrl: `${LOGIN_URL}`,
+       fields: createLoginFields(credentials),
+@@ -281,6 +352,10 @@ class VisaCalScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
+           }
+           const request = await this.authRequestPromise;
+           this.authorization = String(request?.headers().authorization || '').trim();
++          if (!this.authorization) {
++            const apiRequest = await this.apiAuthRequestPromise;
++            this.authorization = String(apiRequest?.headers().authorization || '').trim();
++          }
+         } catch (e) {
+           const currentUrl = await (0, _navigation.getCurrentUrl)(this.page);
+           if (currentUrl.endsWith('dashboard')) return;
+@@ -288,8 +363,7 @@ class VisaCalScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
            if (requiresChangePassword) return;
            throw e;
          }
@@ -61,6 +163,37 @@ diff --git a/node_modules/israeli-bank-scrapers/lib/scrapers/visa-cal.js b/node_
      };
    }
    async fetchCardData(card, startMoment, startDate, futureMonthsToScrape, Authorization, xSiteId) {
+@@ -336,6 +410,7 @@ class VisaCalScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
+     const months = finalMonthToFetchMoment.diff(startMoment, 'months');
+     const allMonthsData = [];
+     debug(`fetch pending transactions for card ${card.cardUniqueId}`);
++    await (0, _waiting.sleep)(API_REQUEST_DELAY_MS);
+     let pendingData = await (0, _fetch.fetchPost)(PENDING_TRANSACTIONS_REQUEST_ENDPOINT, {
+       cardUniqueIDArray: [card.cardUniqueId]
+     }, {
+@@ -346,6 +421,7 @@ class VisaCalScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
+     });
+     debug(`fetch completed transactions for card ${card.cardUniqueId}`);
+     for (let i = 0; i <= months; i++) {
++      await (0, _waiting.sleep)(API_REQUEST_DELAY_MS);
+       const month = finalMonthToFetchMoment.clone().subtract(i, 'months');
+       const monthData = await (0, _fetch.fetchPost)(TRANSACTIONS_REQUEST_ENDPOINT, {
+         cardUniqueId: card.cardUniqueId,
+@@ -391,7 +467,13 @@ class VisaCalScraper extends _baseScraperWithBrowser.BaseScraperWithBrowser {
+     debug(`fetch transactions starting ${startMoment.format()}`);
+     const [cards, xSiteId, Authorization] = await Promise.all([this.getCards(), this.getXSiteId(), this.getAuthorizationHeader()]);
+     const futureMonthsToScrape = this.options.futureMonthsToScrape ?? 1;
+-    const accounts = await Promise.all(cards.map(card => this.fetchCardData(card, startMoment, startDate, futureMonthsToScrape, Authorization, xSiteId)));
++    const accounts = [];
++    for (const card of cards) {
++      if (accounts.length > 0) {
++        await (0, _waiting.sleep)(API_REQUEST_DELAY_MS);
++      }
++      accounts.push(await this.fetchCardData(card, startMoment, startDate, futureMonthsToScrape, Authorization, xSiteId));
++    }
+     debug('return the scraped accounts');
+     debug(JSON.stringify(accounts, null, 2));
+     return {
 diff --git a/node_modules/israeli-bank-scrapers/lib/transactions.d.ts b/node_modules/israeli-bank-scrapers/lib/transactions.d.ts
 index 26409c5..01a640d 100644
 --- a/node_modules/israeli-bank-scrapers/lib/transactions.d.ts

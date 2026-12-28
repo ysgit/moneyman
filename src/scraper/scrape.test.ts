@@ -126,4 +126,32 @@ describe("getAccountTransactions", () => {
     expect(browserPage.setUserAgent).not.toHaveBeenCalled();
     expect(browserPage.close).toHaveBeenCalledTimes(1);
   });
+
+  it("re-enables page cache before Isracard login navigation", async () => {
+    browserPage.evaluate.mockResolvedValue(
+      "Mozilla/5.0 (X11; Linux x86_64) Chrome/157.0.0.0",
+    );
+    browserPage.goto.mockRejectedValueOnce(
+      new Error("synthetic navigation stop"),
+    );
+
+    const result = await getAccountTransactions(
+      {
+        companyId: CompanyTypes.isracard,
+        id: "123456789",
+        card6Digits: "123456",
+        password: "password",
+      },
+      { ...scraperOptions, ...defaults, companyId: CompanyTypes.isracard },
+      onProgress,
+    );
+
+    expect(result.errorMessage).toBe("synthetic navigation stop");
+    expect(browserPage.setCacheEnabled).toHaveBeenLastCalledWith(true);
+    expect(browserPage.goto).toHaveBeenCalledWith(
+      expect.stringContaining("/personalarea/Login"),
+      expect.anything(),
+    );
+    expect(browserPage.close).toHaveBeenCalledTimes(1);
+  });
 });
