@@ -98,7 +98,7 @@ describe("config", () => {
       expect(NotificationOptionsSchema.parse({}).email).toBeUndefined();
     });
 
-    it("defaults provider to resend, onlyOnFailure to true, and sendReportFile to false", () => {
+    it("defaults provider to resend, onlyOnFailure to true, sendReportFile to false, and sendFailureScreenshots to true", () => {
       const parsed = NotificationOptionsSchema.parse({ email: baseEmail });
       expect(parsed.email).toEqual({
         provider: "resend",
@@ -107,19 +107,22 @@ describe("config", () => {
         to: "user@example.com",
         onlyOnFailure: true,
         sendReportFile: false,
+        sendFailureScreenshots: true,
       });
     });
 
-    it("preserves explicit onlyOnFailure and sendReportFile flags", () => {
+    it("preserves explicit onlyOnFailure, sendReportFile, and sendFailureScreenshots flags", () => {
       const parsed = NotificationOptionsSchema.parse({
         email: {
           ...baseEmail,
           onlyOnFailure: false,
           sendReportFile: true,
+          sendFailureScreenshots: false,
         },
       });
       expect(parsed.email?.onlyOnFailure).toBe(false);
       expect(parsed.email?.sendReportFile).toBe(true);
+      expect(parsed.email?.sendFailureScreenshots).toBe(false);
     });
 
     it.each([

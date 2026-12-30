@@ -8,6 +8,9 @@ const logger = createLogger("email-notifier");
 const RESEND_API_URL = "https://api.resend.com/emails";
 const RESEND_TIMEOUT_MS = 10_000;
 const MAX_EMAIL_ERROR_CHARS = 500;
+const MAX_SCREENSHOT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const DATA_URL_IMAGE_RE =
+  /^data:(image\/(?:png|webp));base64,([A-Za-z0-9+/=]+)$/;
 
 export type EmailNotificationConfig = NonNullable<
   MoneymanConfig["options"]["notifications"]["email"]
@@ -18,13 +21,63 @@ export interface RunMetadataSummary {
   runUrl?: string;
 }
 
+export interface ResendEmailAttachment {
+  filename: string;
+  content: string;
+  content_type?: string;
+}
+
 export interface ResendEmailPayload {
   from: string;
   to: string[];
   subject: string;
   text: string;
   html: string;
-  attachments?: Array<{ filename: string; content: string }>;
+  attachments?: Array<ResendEmailAttachment>;
+}
+
+function screenshotAttachmentFilename(
+  caption: string,
+  index: number,
+  ext: "png" | "webp",
+): string {
+  const slug = caption
+    .replace(/[^A-Za-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/Failure-screenshot$/i, "failure-screenshot")
+    .slice(0, 80);
+  return `${slug || "failure-screenshot"}-${index}.${ext}`;
+}
+
+function buildScreenshotAttachments(
+  screenshots: RunReport["screenshots"],
+): Array<ResendEmailAttachment> {
+  const attachments: Array<ResendEmailAttachment> = [];
+  let totalBytes = 0;
+
+  for (const screenshot of screenshots) {
+    const match = DATA_URL_IMAGE_RE.exec(screenshot.dataUrl);
+    if (!match) continue;
+    const [, contentType, content] = match;
+    const ext = contentType === "image/webp" ? "webp" : "png";
+    const byteSize = Math.max(
+      screenshot.sizeBytes,
+      Buffer.byteLength(content, "base64"),
+    );
+    if (totalBytes + byteSize > MAX_SCREENSHOT_ATTACHMENT_BYTES) continue;
+    totalBytes += byteSize;
+    attachments.push({
+      filename: screenshotAttachmentFilename(
+        screenshot.caption,
+        attachments.length + 1,
+        ext,
+      ),
+      content,
+      content_type: contentType,
+    });
+  }
+
+  return attachments;
 }
 
 function escapeHtml(value: string): string {
@@ -262,6 +315,35 @@ export function buildRunEmailPayload(
     );
   }
 
+  const attachments: Array<ResendEmailAttachment> = [];
+
+  if (emailConfig.sendReportFile) {
+    const htmlReport = renderHTMLReport(report, options?.logs);
+    attachments.push({
+      filename: "report.html",
+      content: Buffer.from(htmlReport, "utf-8").toString("base64"),
+    });
+  }
+
+  if (emailConfig.sendFailureScreenshots && report.screenshots.length > 0) {
+    const screenshotAttachments = buildScreenshotAttachments(
+      report.screenshots,
+    );
+    if (screenshotAttachments.length > 0) {
+      attachments.push(...screenshotAttachments);
+      textLines.push(
+        "",
+        `Failure screenshots (${screenshotAttachments.length}):`,
+      );
+      for (const item of screenshotAttachments) {
+        textLines.push(`- ${item.filename}`);
+      }
+      htmlParts.push(
+        `<h3>Failure screenshots (${screenshotAttachments.length})</h3><ul>${screenshotAttachments.map((item) => `<li>${escapeHtml(item.filename)}</li>`).join("")}</ul>`,
+      );
+    }
+  }
+
   const payload: ResendEmailPayload = {
     from: emailConfig.from,
     to: [emailConfig.to],
@@ -270,14 +352,8 @@ export function buildRunEmailPayload(
     html: htmlParts.join("\n"),
   };
 
-  if (emailConfig.sendReportFile) {
-    const htmlReport = renderHTMLReport(report, options?.logs);
-    payload.attachments = [
-      {
-        filename: "report.html",
-        content: Buffer.from(htmlReport, "utf-8").toString("base64"),
-      },
-    ];
+  if (attachments.length > 0) {
+    payload.attachments = attachments;
   }
 
   return payload;

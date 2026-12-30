@@ -29,7 +29,8 @@ export async function runWithStorage(
     (config.options.notifications.telegram?.sendReportFileToTelegram ?? false);
   const embedReportScreenshots =
     sendReportFile ||
-    (config.options.notifications.email?.sendReportFile ?? false);
+    (config.options.notifications.email?.sendReportFile ?? false) ||
+    (config.options.notifications.email?.sendFailureScreenshots ?? false);
   const sendFailureScreenshots =
     Boolean(reportTransport) &&
     (config.options.notifications.telegram?.sendFailureScreenshotsToTelegram ??

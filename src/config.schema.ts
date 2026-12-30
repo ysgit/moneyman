@@ -164,6 +164,11 @@ export const EmailNotificationSchema = z.object({
    * @default false
    */
   sendReportFile: z.boolean().optional().default(false),
+  /**
+   * Attach failure screenshots (PNG/WebP) to alert emails without attaching the full report.html.
+   * @default true
+   */
+  sendFailureScreenshots: z.boolean().optional().default(true),
 });
 
 export const NotificationOptionsSchema = z.object({
