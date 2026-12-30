@@ -1,7 +1,15 @@
+import { mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { mock } from "jest-mock-extended";
 import type { Browser } from "puppeteer";
 import { CompanyTypes } from "israeli-bank-scrapers";
-import { scrapeAccounts } from "./index.js";
+import { ScraperErrorTypes } from "israeli-bank-scrapers/lib/scrapers/errors.js";
+import {
+  isTransientScrapeError,
+  scrapeAccounts,
+  scraperOptions,
+} from "./index.js";
 import {
   createBrowser,
   createSecureBrowserContext,
@@ -558,5 +566,309 @@ describe("scraper runtime browser lifecycle", () => {
       expect.objectContaining({ message: "close failed" }),
       "browser.close",
     );
+  });
+
+  it("closes each account browser context after scraping completes or throws", async () => {
+    const context1 =
+      mock<Awaited<ReturnType<typeof createSecureBrowserContext>>>();
+    const context2 =
+      mock<Awaited<ReturnType<typeof createSecureBrowserContext>>>();
+    context1.close.mockResolvedValue(undefined);
+    context2.close.mockResolvedValue(undefined);
+    jest
+      .mocked(createSecureBrowserContext)
+      .mockResolvedValueOnce(context1)
+      .mockResolvedValueOnce(context2);
+    jest
+      .mocked(getAccountTransactions)
+      .mockResolvedValueOnce({ success: true, accounts: [] })
+      .mockRejectedValueOnce(new Error("unexpected scraper crash"));
+
+    await expect(
+      scrapeAccounts(
+        { ...config, accounts: [config.accounts[0], config.accounts[0]] },
+        initDomainTracking,
+      ),
+    ).rejects.toThrow("unexpected scraper crash");
+
+    expect(context1.close).toHaveBeenCalledTimes(1);
+    expect(context2.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves scrape results when closing a browser context fails", async () => {
+    const context =
+      mock<Awaited<ReturnType<typeof createSecureBrowserContext>>>();
+    context.close.mockRejectedValueOnce(new Error("context close failed"));
+    jest.mocked(createSecureBrowserContext).mockResolvedValueOnce(context);
+
+    await expect(
+      scrapeAccounts(config, initDomainTracking),
+    ).resolves.toMatchObject([{ result: { success: true, accounts: [] } }]);
+    expect(context.close).toHaveBeenCalledTimes(1);
+  });
+
+  describe("transient retry and backoff", () => {
+    it("disables zero-delay navigation retries in default scraperOptions", () => {
+      expect(scraperOptions.navigationRetryCount).toBe(0);
+    });
+
+    it.each([
+      [
+        "HTTP 400 navigation failure",
+        {
+          success: false,
+          errorType: ScraperErrorTypes.Generic,
+          errorMessage:
+            "Failed to navigate to url https://www.cal-online.co.il/, status code: 400",
+        },
+        true,
+      ],
+      [
+        "HTTP 429 rate limit",
+        {
+          success: false,
+          errorType: ScraperErrorTypes.Generic,
+          errorMessage:
+            "Failed to navigate to url https://example.com/, status code: 429",
+        },
+        true,
+      ],
+      [
+        "Navigation timeout",
+        {
+          success: false,
+          errorType: ScraperErrorTypes.Generic,
+          errorMessage: "Navigation timeout of 30000 ms exceeded",
+        },
+        true,
+      ],
+      [
+        "Selector timeout",
+        {
+          success: false,
+          errorType: ScraperErrorTypes.Generic,
+          errorMessage: "Waiting for selector `#regular-login` failed",
+        },
+        true,
+      ],
+      [
+        "Scraper TIMEOUT errorType",
+        {
+          success: false,
+          errorType: ScraperErrorTypes.Timeout,
+          errorMessage: "timed out",
+        },
+        true,
+      ],
+      [
+        "INVALID_PASSWORD",
+        {
+          success: false,
+          errorType: ScraperErrorTypes.InvalidPassword,
+          errorMessage: "Login failed",
+        },
+        false,
+      ],
+      [
+        "CHANGE_PASSWORD",
+        {
+          success: false,
+          errorType: ScraperErrorTypes.ChangePassword,
+          errorMessage: "Change password required",
+        },
+        false,
+      ],
+      [
+        "Non-transient GENERIC error",
+        {
+          success: false,
+          errorType: ScraperErrorTypes.Generic,
+          errorMessage: "TypeError: Cannot read properties of undefined",
+        },
+        false,
+      ],
+      [
+        "Successful result",
+        {
+          success: true,
+          accounts: [],
+        },
+        false,
+      ],
+    ])("classifies %s", (_label, result, expected) => {
+      expect(isTransientScrapeError(result)).toBe(expected);
+    });
+
+    it("retries a transient failure with a fresh browser, cleans up superseded screenshot, and succeeds", async () => {
+      const retryBrowser = mock<Browser>();
+      retryBrowser[Symbol.asyncDispose].mockResolvedValue(undefined);
+      const firstContext =
+        mock<Awaited<ReturnType<typeof createSecureBrowserContext>>>();
+      const retryContext =
+        mock<Awaited<ReturnType<typeof createSecureBrowserContext>>>();
+      firstContext.close.mockResolvedValue(undefined);
+      retryContext.close.mockResolvedValue(undefined);
+
+      jest
+        .mocked(createBrowser)
+        .mockResolvedValueOnce(browser)
+        .mockResolvedValueOnce(retryBrowser);
+      jest
+        .mocked(createSecureBrowserContext)
+        .mockResolvedValueOnce(firstContext)
+        .mockResolvedValueOnce(retryContext);
+
+      const tmpDir = mkdtempSync(
+        path.join(os.tmpdir(), "moneyman-retry-test-"),
+      );
+      const firstScreenshot = path.join(tmpDir, "attempt1.png");
+      const secondScreenshot = path.join(tmpDir, "attempt2.png");
+      jest
+        .mocked(getFailureScreenShotPath)
+        .mockReturnValueOnce(firstScreenshot)
+        .mockReturnValueOnce(secondScreenshot);
+
+      try {
+        jest
+          .mocked(getAccountTransactions)
+          .mockImplementationOnce(async () => {
+            writeFileSync(firstScreenshot, "fake-png");
+            return {
+              success: false,
+              errorType: ScraperErrorTypes.Generic,
+              errorMessage:
+                "Failed to navigate to url https://www.cal-online.co.il/, status code: 400",
+            };
+          })
+          .mockResolvedValueOnce({ success: true, accounts: [] });
+
+        const timings: RunTiming[] = [];
+        const results = await scrapeAccounts(
+          config,
+          initDomainTracking,
+          undefined,
+          undefined,
+          {
+            onTiming: (t) => {
+              timings.push(t);
+            },
+            retryDelaysMs: [1, 1],
+            retryJitterMs: 0,
+          },
+        );
+
+        expect(results).toHaveLength(1);
+        expect(results[0].result).toEqual({ success: true, accounts: [] });
+        expect(getAccountTransactions).toHaveBeenCalledTimes(2);
+        expect(createBrowser).toHaveBeenCalledTimes(2);
+        expect(createSecureBrowserContext).toHaveBeenNthCalledWith(
+          1,
+          browser,
+          CompanyTypes.hapoalim,
+          initDomainTracking,
+        );
+        expect(createSecureBrowserContext).toHaveBeenNthCalledWith(
+          2,
+          retryBrowser,
+          CompanyTypes.hapoalim,
+          initDomainTracking,
+        );
+        expect(firstContext.close).toHaveBeenCalledTimes(1);
+        expect(retryContext.close).toHaveBeenCalledTimes(1);
+        expect(retryBrowser[Symbol.asyncDispose]).toHaveBeenCalledTimes(1);
+        expect(browser[Symbol.asyncDispose]).toHaveBeenCalledTimes(1);
+        expect(existsSync(firstScreenshot)).toBe(false);
+        expect(timings.at(-1)).toMatchObject({ failed: false });
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it("caps transient retries at retryDelaysMs length and returns the final failure", async () => {
+      const retryBrowser1 = mock<Browser>();
+      const retryBrowser2 = mock<Browser>();
+      retryBrowser1[Symbol.asyncDispose].mockResolvedValue(undefined);
+      retryBrowser2[Symbol.asyncDispose].mockResolvedValue(undefined);
+      jest
+        .mocked(createBrowser)
+        .mockResolvedValueOnce(browser)
+        .mockResolvedValueOnce(retryBrowser1)
+        .mockResolvedValueOnce(retryBrowser2);
+
+      jest.mocked(getAccountTransactions).mockResolvedValue({
+        success: false,
+        errorType: ScraperErrorTypes.Generic,
+        errorMessage: "Navigation timeout of 30000 ms exceeded",
+      });
+
+      const results = await scrapeAccounts(
+        config,
+        initDomainTracking,
+        undefined,
+        undefined,
+        { retryDelaysMs: [1, 1], retryJitterMs: 0 },
+      );
+
+      expect(getAccountTransactions).toHaveBeenCalledTimes(3);
+      expect(createBrowser).toHaveBeenCalledTimes(3);
+      expect(retryBrowser1[Symbol.asyncDispose]).toHaveBeenCalledTimes(1);
+      expect(retryBrowser2[Symbol.asyncDispose]).toHaveBeenCalledTimes(1);
+      expect(results[0].result).toMatchObject({
+        success: false,
+        errorType: ScraperErrorTypes.Generic,
+        errorMessage: "Navigation timeout of 30000 ms exceeded",
+      });
+    });
+
+    it("does not retry non-transient errors such as INVALID_PASSWORD or CHANGE_PASSWORD", async () => {
+      jest.mocked(getAccountTransactions).mockResolvedValueOnce({
+        success: false,
+        errorType: ScraperErrorTypes.InvalidPassword,
+        errorMessage: "Invalid password",
+      });
+
+      const results = await scrapeAccounts(
+        config,
+        initDomainTracking,
+        undefined,
+        undefined,
+        { retryDelaysMs: [1, 1], retryJitterMs: 0 },
+      );
+
+      expect(getAccountTransactions).toHaveBeenCalledTimes(1);
+      expect(createBrowser).toHaveBeenCalledTimes(1);
+      expect(results[0].result.errorType).toBe(
+        ScraperErrorTypes.InvalidPassword,
+      );
+    });
+
+    it("aborts immediately during retry backoff when cancelled", async () => {
+      const abort = new AbortController();
+      jest.mocked(getAccountTransactions).mockResolvedValueOnce({
+        success: false,
+        errorType: ScraperErrorTypes.Generic,
+        errorMessage: "Waiting for selector `#regular-login` failed",
+      });
+
+      const run = scrapeAccounts(
+        config,
+        initDomainTracking,
+        undefined,
+        undefined,
+        {
+          signal: abort.signal,
+          retryDelaysMs: [60_000],
+          retryJitterMs: 0,
+        },
+      );
+
+      await new Promise((resolve) => setImmediate(resolve));
+      abort.abort(new Error("cancelled during backoff"));
+
+      await expect(run).rejects.toThrow("cancelled during backoff");
+      expect(getAccountTransactions).toHaveBeenCalledTimes(1);
+      expect(createBrowser).toHaveBeenCalledTimes(1);
+      expect(browser[Symbol.asyncDispose]).toHaveBeenCalledTimes(1);
+    });
   });
 });
