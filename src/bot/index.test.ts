@@ -410,4 +410,66 @@ describe("runWithStorage report logs", () => {
     expect(readFile).toHaveBeenCalledWith("email-screenshot.png");
     expect(report.screenshots).toHaveLength(1);
   });
+
+  it("embeds screenshots without Telegram when email.sendFailureScreenshots is enabled by default", async () => {
+    config.options.notifications = NotificationOptionsSchema.parse({
+      email: {
+        apiKey: "re_test_123",
+        from: "Moneyman <onboarding@resend.dev>",
+        to: "user@example.com",
+      },
+    });
+    jest.replaceProperty(notifier, "reportTransport", undefined);
+    const png = await sharp({
+      create: {
+        width: 10,
+        height: 10,
+        channels: 3,
+        background: "#ffffff",
+      },
+    })
+      .png()
+      .toBuffer();
+    jest.mocked(readFile).mockResolvedValue(png);
+
+    const { report } = await runWithStorage(
+      async ({ failureScreenshotsHandler }) => {
+        await failureScreenshotsHandler([
+          {
+            photoPath: "cal-wife-failure.png",
+            caption: "[visaCal · cal-wife] Failure screenshot",
+          },
+        ]);
+      },
+      [mock<TransactionStorage>()],
+    );
+
+    expect(readFile).toHaveBeenCalledWith("cal-wife-failure.png");
+    expect(report.screenshots).toHaveLength(1);
+  });
+
+  it("skips reading screenshots when email has both sendReportFile and sendFailureScreenshots disabled", async () => {
+    config.options.notifications = NotificationOptionsSchema.parse({
+      email: {
+        apiKey: "re_test_123",
+        from: "Moneyman <onboarding@resend.dev>",
+        to: "user@example.com",
+        sendReportFile: false,
+        sendFailureScreenshots: false,
+      },
+    });
+    jest.replaceProperty(notifier, "reportTransport", undefined);
+
+    const { report } = await runWithStorage(
+      async ({ failureScreenshotsHandler }) => {
+        await failureScreenshotsHandler([
+          { photoPath: "skipped-screenshot.png", caption: "Failure" },
+        ]);
+      },
+      [mock<TransactionStorage>()],
+    );
+
+    expect(readFile).not.toHaveBeenCalled();
+    expect(report.screenshots).toEqual([]);
+  });
 });

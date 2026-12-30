@@ -67,7 +67,9 @@
       //   // Only email when at least one account/storage/run fails (default: true)
       //   "onlyOnFailure": true,
       //   // Attach the full offline report.html with transactions, logs, and screenshots (default: false)
-      //   "sendReportFile": false
+      //   "sendReportFile": false,
+      //   // Attach failure screenshots (PNG/WebP) to alert emails without report.html (default: true)
+      //   "sendFailureScreenshots": true
       // },
       // Telegram notifications
       // "telegram": {

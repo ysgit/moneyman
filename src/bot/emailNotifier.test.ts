@@ -30,6 +30,7 @@ const baseConfig: EmailNotificationConfig = {
   to: "yossisynett@gmail.com",
   onlyOnFailure: true,
   sendReportFile: false,
+  sendFailureScreenshots: true,
 };
 
 function makeReport(overrides: Partial<RunReport> = {}): RunReport {
@@ -228,6 +229,100 @@ describe("emailNotifier", () => {
       ).toString("utf-8");
       expect(decoded).toContain("<!doctype html>");
       expect(decoded).toContain("private scraper log line");
+    });
+
+    it("attaches failure screenshots without report.html when sendFailureScreenshots is true", () => {
+      const pngBytes = Buffer.from("fake-png-bytes").toString("base64");
+      const webpBytes = Buffer.from("fake-webp-bytes").toString("base64");
+      const report = makeReport({
+        failed: true,
+        screenshots: [
+          {
+            caption: "[visaCal · cal-wife] Failure screenshot",
+            dataUrl: `data:image/webp;base64,${webpBytes}`,
+            sizeBytes: 15,
+          },
+          {
+            caption: "[isracard · mine] Failure screenshot",
+            dataUrl: `data:image/png;base64,${pngBytes}`,
+            sizeBytes: 14,
+          },
+        ],
+      });
+
+      const payload = buildRunEmailPayload(report, baseConfig);
+
+      expect(payload.attachments).toEqual([
+        {
+          filename: "visaCal-cal-wife-failure-screenshot-1.webp",
+          content: webpBytes,
+          content_type: "image/webp",
+        },
+        {
+          filename: "isracard-mine-failure-screenshot-2.png",
+          content: pngBytes,
+          content_type: "image/png",
+        },
+      ]);
+      expect(payload.text).toContain("Failure screenshots");
+      expect(payload.text).toContain(
+        "visaCal-cal-wife-failure-screenshot-1.webp",
+      );
+      expect(payload.html).toContain("Failure screenshots");
+    });
+
+    it("omits screenshot attachments when sendFailureScreenshots is false", () => {
+      const report = makeReport({
+        failed: true,
+        screenshots: [
+          {
+            caption: "[visaCal · cal-wife] Failure screenshot",
+            dataUrl: `data:image/png;base64,${Buffer.from("png").toString("base64")}`,
+            sizeBytes: 3,
+          },
+        ],
+      });
+
+      const payload = buildRunEmailPayload(report, {
+        ...baseConfig,
+        sendFailureScreenshots: false,
+      });
+
+      expect(payload.attachments).toBeUndefined();
+    });
+
+    it("skips malformed screenshot data URLs and respects the total screenshot attachment size cap", () => {
+      const small = Buffer.from("small").toString("base64");
+      const report = makeReport({
+        failed: true,
+        screenshots: [
+          {
+            caption: "Invalid",
+            dataUrl: "not-a-data-url",
+            sizeBytes: 10,
+          },
+          {
+            caption: "[visaCal · cal-wife] Failure screenshot",
+            dataUrl: `data:image/png;base64,${small}`,
+            sizeBytes: 5,
+          },
+          {
+            caption: "[visaCal · huge] Failure screenshot",
+            dataUrl: `data:image/png;base64,${small}`,
+            sizeBytes: 11 * 1024 * 1024,
+          },
+        ],
+      });
+
+      const payload = buildRunEmailPayload(report, baseConfig);
+
+      expect(payload.attachments).toEqual([
+        {
+          filename: "visaCal-cal-wife-failure-screenshot-1.png",
+          content: small,
+          content_type: "image/png",
+        },
+      ]);
     });
   });
 
